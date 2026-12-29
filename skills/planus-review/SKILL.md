@@ -16,8 +16,9 @@ recorded. A review reads. It changes nothing unless the user asks.
 - An unfinished task keeps its date and shows as overdue. Never move a
   task unless the user asks.
 - When the user asks for a change, put their reason in `comment`, in
-  their words. If they gave none, save the change and ask once. Never
-  insist.
+  their words. If they gave none, save the change and ask once. Send the
+  reason of a move that is already saved in `move_reason`, not in
+  `comment`. Never insist.
 - Never invent a reason. When a move has `reason: null`, write "no
   reason recorded". Label a pattern you observe as a pattern, not as a
   cause.
@@ -35,17 +36,21 @@ recorded. A review reads. It changes nothing unless the user asks.
    `today`: "my week" is Monday to Sunday of this week.
 2. Call `task_history` with `from` and `to` for the range. Each event
    has `task_id`, `title`, `at`, `reason` and the `old_` and `new_`
-   values it changed. Use `moved_only: true` for "why did this slip" and
+   values it changed. `reason` is only what the user wrote. A change of
+   the repeat rule has `old_repeat` and `new_repeat`. Use `moved_only: true` for "why did this slip" and
    "what do I keep postponing". `search` matches only the event text and
    the task title: for a tag or a description, find the tasks with
-   `task_list` (`tag` or `search`, `view: all`, `status: all`).
+   `task_list` (`tag` or `search`, `view: all`): with them it returns
+   the tasks of all statuses.
 3. Call `task_list` with `status: done`, a `date` in the range and
    `view: week` or `view: month`, for what was finished. Its `overdue`
    list is empty: take the late tasks from step 1.
 4. Call `task_show` only for the repeat offenders: tasks with a
    `moved_count` of 2 or more, or the task the user asked about. Its
-   `timeline` has every move and comment (`text`). A reason given after
-   a move is a comment of its own there: quote it as a later comment.
+   `timeline` has every move and comment (`text`). A reason given later
+   with `move_reason` is the text of its move. A comment after a move
+   without a reason is a comment of its own: quote it as a later comment,
+   not as the reason.
 
 ## Report
 

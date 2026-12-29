@@ -59,11 +59,11 @@ The title is all the words that are not flags, so it needs no quotes. The value 
 
 | Value | Accepted |
 | --- | --- |
-| `--date` | `today`, `tomorrow`, `yesterday`, a weekday (`friday`, `fri`, `"next friday"`: the first one after today), `2027-01-31`, `31/01/2027`. Default: today |
+| `--date` | `today`, `tomorrow`, `yesterday`, a weekday (`friday`, `fri`, `"next friday"`: the first one after today), `2027-01-31`, `31/01/2027`, with a year from 1970 to 2200. Default: today |
 | `--time` | `9:30`, `14:00`. `none` removes it |
 | `--priority` | `high`, `medium` (default), `low` |
-| `--tags` | Words in one value: `"bank money"`. `""` removes them |
-| `--every` | `day`, `week`, `"2 weeks"`, `month`, `year`, `weekly`, or a weekday (every week, from the first such day). `none` ends the repeat |
+| `--tags` | Words in one value, divided by spaces or commas: `"bank money"`. `""` removes them |
+| `--every` | `day`, `week`, `"2 weeks"`, `month`, `year`, `weekly`, or a weekday: every week on that day. Without `--date` the task starts on the first such day, today included; with `--date` it keeps its date and the next ones are on the weekday. `none` ends the repeat |
 
 A comment goes to the timeline of the task. With `--date`, `--time` or `--priority` it also moves the task, and the text is the reason:
 
@@ -85,7 +85,7 @@ Timeline
                     priority high -> medium
 ```
 
-`planus <id>` and `planus show <id>` are the same. The text is optional: `planus comment 1 --date tomorrow` moves the task without a reason. `edit` changes the texts, and accepts the same `--date`, `--time`, `--priority` and `--every`:
+`planus <id>` and `planus show <id>` are the same. The text is optional: `planus comment 1 --date tomorrow` moves the task without a reason, and `planus comment 1 The bank was closed --reason` gives the reason of the last move afterwards. `edit` changes the texts, and accepts the same `--date`, `--time`, `--priority` and `--every`:
 
 ```console
 $ planus edit 2 --title "Send the sales report" --tags "work sales"
@@ -93,6 +93,8 @@ Task 2: title Send the report -> Send the sales report, tags work -> sales work
 $ planus edit 3 --every none
 Task 3: repeat every month -> none
 ```
+
+The repeat changes only on the current occurrence of a repeating task, while it is open: on an older occurrence, the error names the task to change. The same rule again changes nothing.
 
 `done`, `cancel` and `reopen` change the status, with an optional text for the timeline. A cancelled task keeps its timeline. Finishing or cancelling a task that repeats creates its next occurrence:
 
@@ -123,7 +125,7 @@ Fri 01/01/2027
     1 [ ] 09:30 medium Call the bank #bank #money
 ```
 
-`search` looks for every word in the title, the description, the tags and the comments, in tasks of every date and status. `delete` also erases the timeline, so it needs `--yes`:
+`search` looks for every word in the title, the description, the tags and the comments, in tasks of every date and status, without regard to case and accents; `--tag` keeps the tasks with one tag, also without regard to accents. `delete` also erases the timeline, so it needs `--yes`. The delete of the current occurrence of a repeating task also ends its repeat, and the command says so:
 
 ```console
 $ planus search branch
@@ -159,19 +161,19 @@ In a form, `tab` and `↑` `↓` change the field, `enter` goes to the next fiel
 planus setup claude    # or codex, or opencode
 ```
 
-`planus setup` needs the command of the agent in your `PATH`. It adds the MCP server `planus` (the command `planus mcp`, on stdin and stdout) to the agent with the agent's own `mcp add` command, and writes two skills to `~/.claude/skills` (Claude Code) or `~/.agents/skills` (Codex and opencode). Start a new session of the agent after it.
+`planus setup` needs the command of the agent in your `PATH`. It adds the MCP server `planus` (the command `planus mcp`, on stdin and stdout) to the agent with the agent's own `mcp add` command, and writes two skills to `~/.claude/skills` (Claude Code) or `~/.agents/skills` (Codex and opencode). The MCP server needs the database: when it does not exist yet, `planus setup` tells you to run `planus init`. Start a new session of the agent after it.
 
 - `planus-plan`: "plan my day", "what is overdue", "reschedule what I did not finish". It shows the tasks and moves them only after you approve.
 - `planus-review`: "review my week", "why did this slip", "what do I keep postponing". It reports only the reasons that were recorded.
 
 | Tool | What it does |
 | --- | --- |
-| `task_list` | The tasks of a day, a week, a month or every date, with today and the overdue tasks; filters by status, tag and text |
+| `task_list` | The tasks of a day, a week, a month or every date, with today and the overdue tasks; filters by status, tag and text. With a tag or a text it returns all statuses unless a status is given |
 | `task_show` | One task with its timeline |
 | `task_history` | The events of all tasks in a range of dates: comments, moves and their reasons |
 | `task_add` | Creates a task |
-| `task_update` | Comments, moves, finishes, cancels, reopens or edits a task, or changes its repeat rule |
-| `task_delete` | Deletes a task and its timeline, only with `confirm: true` |
+| `task_update` | Comments, moves, finishes, cancels, reopens or edits a task, changes its repeat rule, or gives the reason of its last move afterwards (`move_reason`) |
+| `task_delete` | Deletes a task and its timeline, only with `confirm: true`. It tells when the delete also ends a repeat |
 
 ## Database
 

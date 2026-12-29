@@ -54,7 +54,7 @@ func TestViewOfTheWeekAndTheMonth(t *testing.T) {
 	}
 	out := ansi.Strip(View(f.view(task.Week, "2026-12-29"), task.Week))
 	has(t, out, []string{
-		"Mon 28/12/2026 - Sun 03/01/2027\n", "\nTue 29/12/2026\n", "\nThu 31/12/2026\n", "  4 [x]       medium Call mom",
+		"Mon 28/12/2026 - Sun 03/01/2027\n", "\nTue 29/12/2026 · today\n", "\nThu 31/12/2026\n", "  4 [x]       medium Call mom",
 		"  1 [!]       high   Pay rent",
 	}, []string{"Overdue", "Today", "Wed 30/12/2026", "[~]"})
 	out = ansi.Strip(View(f.view(task.Month, "2027-01-10"), task.Month))
@@ -96,7 +96,19 @@ func TestTaskShowsTheTimeline(t *testing.T) {
 		t.Fatal(err)
 	}
 	has(t, ansi.Strip(Task(f.get(2))), []string{"time 14:00 -> none", "status done -> open"}, nil)
-	has(t, ansi.Strip(Task(f.get(3))), []string{"Repeat       every week\n"}, []string{"Tags"})
+	has(t, ansi.Strip(Task(f.get(3))), []string{"Repeat       every week\n"}, []string{"Tags", "repeat"})
+
+	// A change of the repeat rule has its line, and a creation has none.
+	changed := task.Task{Events: []task.Event{
+		{NewStatus: task.Open, NewRepeat: "every week"},
+		{OldStatus: task.Open, NewStatus: task.Open, OldRepeat: "every week", NewRepeat: "every month"},
+		{OldStatus: task.Open, NewStatus: task.Open, OldRepeat: "every month", NewRepeat: "every month"},
+	}}
+	out = ansi.Strip(Task(changed))
+	has(t, out, []string{"repeat every week -> every month"}, nil)
+	if got := strings.Count(out, "->"); got != 1 {
+		t.Errorf("%d changed values, want 1:\n%s", got, out)
+	}
 }
 
 func ptr(value string) *string { return &value }

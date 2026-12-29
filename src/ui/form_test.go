@@ -134,6 +134,17 @@ func TestFormCommentsAndMovesATask(t *testing.T) {
 	}
 	has(t, screen(m), []string{"Saved", "Today"}, []string{"Write report"})
 
+	// ctrl+u empties a field that starts with a value, as the help says.
+	alone := dashboard(t, f, "comment", 2)
+	has(t, screen(alone), []string{"ctrl+u clear field", "01/01/2027"}, nil)
+	alone = press(t, alone, keyTab, keyClear)
+	has(t, screen(alone), nil, []string{"01/01/2027"})
+	alone = press(t, alone, keys("30/12/2026")...)
+	send(t, alone, keySave)
+	if got := f.get(2).Date; got != "2026-12-30" {
+		t.Errorf("date after ctrl+u and a new date: %s", got)
+	}
+
 	// A comment alone keeps the values.
 	m = press(t, m, keyUp, keys("c")[0])
 	m = press(t, m, keys("Landlord called")...)

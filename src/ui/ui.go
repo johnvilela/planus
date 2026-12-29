@@ -10,6 +10,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
 	"planus/src/task"
 )
@@ -50,8 +51,11 @@ func sections(v task.View, unit string) []section {
 	}
 	for _, d := range v.Days {
 		title := showDate(d.Date)
-		if unit == task.Day && d.Date == v.Today {
-			title = "Today"
+		if d.Date == v.Today {
+			title += " · today"
+			if unit == task.Day {
+				title = "Today"
+			}
 		}
 		if len(d.Tasks) > 0 {
 			secs = append(secs, section{title: title, tasks: d.Tasks})
@@ -61,16 +65,16 @@ func sections(v task.View, unit string) []section {
 }
 
 // line draws one task: id, mark, date, time, priority, title, tags and
-// repeat rule.
-func line(t task.Task, dated bool) string {
-	mark, style, title := "[ ]", styleBold, t.Title
+// repeat rule. A width above 0 cuts a title that is too long for it.
+func line(t task.Task, dated bool, width int) string {
+	mark, style, plain := "[ ]", styleBold, lipgloss.NewStyle()
 	switch {
 	case t.Projected:
-		mark, style, title = "[~]", styleDim, styleDim.Render(title)
+		mark, style, plain = "[~]", styleDim, styleDim
 	case t.Status == task.Done:
-		mark, style, title = "[x]", styleDone, styleDim.Render(title)
+		mark, style, plain = "[x]", styleDone, styleDim
 	case t.Status == task.Cancelled:
-		mark, style, title = "[-]", styleDim, styleDim.Render(title)
+		mark, style, plain = "[-]", styleDim, styleDim
 	case t.Overdue:
 		mark, style = "[!]", styleOverdue
 	}
@@ -78,20 +82,27 @@ func line(t task.Task, dated bool) string {
 	if dated {
 		parts = append(parts, showDate(t.Date))
 	}
-	parts = append(parts, fmt.Sprintf("%-5s", t.Time), stylePriority[t.Priority].Render(fmt.Sprintf("%-6s", t.Priority)), title)
+	head := strings.Join(append(parts, fmt.Sprintf("%-5s", t.Time), stylePriority[t.Priority].Render(fmt.Sprintf("%-6s", t.Priority))), " ") + " "
+	tail := ""
 	for _, tag := range t.Tags {
-		parts = append(parts, styleAccent.Render("#"+tag))
+		tail += " " + styleAccent.Render("#"+tag)
 	}
 	if t.Repeat != "none" {
-		parts = append(parts, styleDim.Render("("+t.Repeat+")"))
+		tail += " " + styleDim.Render("("+t.Repeat+")")
 	}
-	return strings.Join(parts, " ")
+	// The title keeps 12 columns at least, and the tags what is left.
+	title := t.Title
+	if room := max(12, width-lipgloss.Width(head+tail)); width > 0 && lipgloss.Width(title) > room {
+		title = strings.TrimRight(lipgloss.NewStyle().MaxWidth(room-1).Render(title), " ") + "…"
+	}
+	return head + plain.Render(title) + tail
 }
 
 // page returns the lines of a heading and its sections, or the empty
 // text when they have no task, and the line of the task under the
-// cursor. No task is under the cursor -1.
-func page(heading string, secs []section, empty string, cursor int) (lines []string, at int) {
+// cursor. No task is under the cursor -1. A width above 0 is the one of
+// the window.
+func page(heading string, secs []section, empty string, cursor, width int) (lines []string, at int) {
 	lines = []string{styleTitle.Render(heading)}
 	count := 0
 	for _, s := range secs {
@@ -103,7 +114,7 @@ func page(heading string, secs []section, empty string, cursor int) (lines []str
 			if count == cursor {
 				prefix, at = styleAccent.Render("❯ "), len(lines)
 			}
-			lines = append(lines, prefix+line(t, s.dated))
+			lines = append(lines, prefix+line(t, s.dated, width-2))
 			count++
 		}
 	}
@@ -116,13 +127,13 @@ func page(heading string, secs []section, empty string, cursor int) (lines []str
 // View draws the tasks of a day, a week or a month: unit is task.Day,
 // task.Week or task.Month.
 func View(v task.View, unit string) string {
-	lines, _ := page(heading(v, unit), sections(v, unit), "Nothing planned.", -1)
+	lines, _ := page(heading(v, unit), sections(v, unit), "Nothing planned.", -1, 0)
 	return strings.Join(lines, "\n")
 }
 
 // List draws tasks of several days, for example the result of a search.
 func List(tasks []task.Task) string {
-	lines, _ := page("", []section{{tasks: tasks, dated: true}}, "No tasks found.", -1)
+	lines, _ := page("", []section{{tasks: tasks, dated: true}}, "No tasks found.", -1, 0)
 	return strings.TrimPrefix(strings.Join(lines[1:], "\n"), "\n")
 }
 
@@ -158,6 +169,7 @@ func Task(t task.Task) string {
 			{"time", cmp.Or(e.OldTime, "none"), cmp.Or(e.NewTime, "none")},
 			{"priority", e.OldPriority, e.NewPriority},
 			{"status", e.OldStatus, e.NewStatus},
+			{"repeat", e.OldRepeat, e.NewRepeat},
 		} {
 			if !created && value[1] != value[2] {
 				lines = append(lines, strings.Repeat(" ", 20)+styleAccent.Render(value[0]+" "+value[1]+" -> "+value[2]))

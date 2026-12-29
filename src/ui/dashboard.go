@@ -25,10 +25,11 @@ var (
 	units = []string{task.Day, task.Week, task.Month}
 	// steps is the months and the days from a period to the next one.
 	steps = map[string][2]int{task.Day: {0, 1}, task.Week: {0, 7}, task.Month: {1, 0}}
+	// The most needed keys are first: a small window cuts the last ones.
 	helps = []string{
-		"tab/1/2/3 view · ←/→ period · t today · ↑/↓ move · enter open · a add · e edit · c comment/move · d done · x cancel · r reopen · D delete · / search · esc leave search · q quit",
-		"↑/↓ scroll · esc back · q quit",
-		"tab/↑/↓ field · enter next, save on the last · ctrl+s save · esc cancel",
+		"q quit · ↑/↓ move · enter open · a add · e edit · c comment/move · d done · x cancel · r reopen · D delete · / search · tab/1/2/3 view · ←/→ period · t today · esc leave search",
+		"esc back · q quit · ↑/↓ scroll",
+		"esc cancel · ctrl+s save · ctrl+u clear field · tab/↑/↓ field · enter next, save on the last",
 		"y delete · any other key keeps it",
 		"enter search · esc cancel",
 	}
@@ -52,6 +53,8 @@ type model struct {
 	// alone is a form opened without the dashboard: leaving it quits.
 	alone  bool
 	search textinput.Model
+	// ask is the question before a delete.
+	ask    string
 	status string
 	failed bool
 }
@@ -112,8 +115,21 @@ func (m *model) open(kind string, id uint) error {
 }
 
 // help is the keys of the screen, in the lines that the window gives.
+// A line breaks between two keys, not inside one.
 func (m model) help() string {
-	return styleDim.Width(m.width).MaxHeight(max(1, m.height/4)).Render(helps[m.screen])
+	lines := []string{""}
+	for _, item := range strings.Split(helps[m.screen], " · ") {
+		last := &lines[len(lines)-1]
+		switch {
+		case *last == "":
+			*last = item
+		case lipgloss.Width(*last+" · "+item) <= m.width:
+			*last += " · " + item
+		default:
+			lines = append(lines, item)
+		}
+	}
+	return styleDim.MaxWidth(m.width).Render(strings.Join(lines[:min(len(lines), max(1, m.height/4))], "\n"))
 }
 
 // room is the lines of the window for the tasks.
@@ -271,29 +287,48 @@ func (m model) updateList(key string) (tea.Model, tea.Cmd) {
 		m.search.SetValue("")
 		return m, m.search.Focus()
 	}
-	if len(m.rows) == 0 {
+	if len(m.rows) == 0 || !slices.Contains([]string{"enter", "e", "c", "d", "x", "r", "D"}, key) {
 		return m, nil
 	}
-	// A projected line has the id of the current task of its series.
+	// A projected line has the id of the current task of its series: it
+	// can open that task, and says so, but not change it.
 	t := m.rows[m.cursor]
+	full, err := m.store.Get(t.ID)
+	if err != nil {
+		m.note(err, "")
+		return m, nil
+	}
+	later := fmt.Sprintf("task %d, due %s", t.ID, showDate(full.Date))
 	switch key {
 	case "enter":
-		full, err := m.store.Get(t.ID)
-		m.note(err, "")
-		if err == nil {
-			m.details, m.top, m.screen = strings.Split(Task(full), "\n"), 0, onDetails
+		m.details, m.top, m.screen = strings.Split(Task(full), "\n"), 0, onDetails
+		if t.Projected {
+			m.details = append([]string{styleOverdue.Render("Later repeat: this is " + later), ""}, m.details...)
 		}
-	case "e":
-		m.note(m.open("edit", t.ID), "")
-	case "c":
-		m.note(m.open("comment", t.ID), "")
+		return m, nil
+	case "e", "c":
+		m.note(m.open(map[string]string{"e": "edit", "c": "comment"}[key], t.ID), "")
+		if t.Projected && !m.failed {
+			m.form.title += " · later repeat: this is " + later
+		}
+		return m, nil
+	}
+	if t.Projected {
+		m.status, m.failed = "Later repeat: act on "+later, true
+		return m, nil
+	}
+	switch key {
 	case "d", "x", "r":
 		status := map[string]string{"d": task.Done, "x": task.Cancelled, "r": task.Open}[key]
 		_, err := m.store.Change(t.ID, task.Change{Status: &status})
 		m.note(err, t.Title+": "+status)
 		m.reload()
 	case "D":
-		m.screen = onConfirm
+		m.screen, m.ask = onConfirm, fmt.Sprintf("Delete %q?", t.Title)
+		// The store ends the series with its current task: the last slot.
+		if full.Series != nil && !slices.ContainsFunc(full.Series.Tasks, func(other task.Task) bool { return other.Slot > full.Slot }) {
+			m.ask += fmt.Sprintf(" This also ends its repeat (%s).", t.Repeat)
+		}
 	}
 	return m, nil
 }
@@ -302,13 +337,16 @@ func (m model) View() tea.View {
 	tabs := styleTitle.Render("Planus") + " "
 	for i, unit := range units {
 		label := fmt.Sprintf("%d %s%s", i+1, strings.ToUpper(unit[:1]), unit[1:])
-		if unit == m.unit {
+		if unit == m.unit && m.query == "" {
 			tabs += " " + styleTab.Render("["+label+"]")
 		} else {
 			tabs += " " + styleDim.Render(" "+label+" ")
 		}
 	}
-	body, at := page(m.heading, m.secs, m.empty, m.cursor)
+	if m.query != "" {
+		tabs += " " + styleTab.Render("[/ Search]")
+	}
+	body, at := page(m.heading, m.secs, m.empty, m.cursor, m.width)
 	switch m.screen {
 	case onDetails:
 		body, at = m.details, m.top+m.room()-1
@@ -326,7 +364,7 @@ func (m model) View() tea.View {
 	case m.screen == onSearch:
 		status = m.search.View()
 	case m.screen == onConfirm:
-		status = styleOverdue.Render(fmt.Sprintf("Delete %q? y/n", m.rows[m.cursor].Title))
+		status = styleOverdue.Render(m.ask + " y/n")
 	case m.failed:
 		status = styleError.Render("✗ " + strings.ReplaceAll(status, "\n", "; "))
 	case status != "":

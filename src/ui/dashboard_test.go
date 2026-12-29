@@ -12,6 +12,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"planus/src/task"
 )
@@ -212,22 +213,87 @@ func TestDashboardDeletesAfterAConfirmation(t *testing.T) {
 	has(t, screen(m), []string{"Write report: deleted"}, []string{"[ ] 09:30"})
 }
 
-func TestDashboardActsOnTheCurrentTaskOfAProjectedLine(t *testing.T) {
+func TestDashboardLeavesTheCurrentTaskOnALaterRepeat(t *testing.T) {
 	f, m := start(t)
 	m = press(t, m, keys("2")[0], keyRight)
 	if got := selected(m); !strings.Contains(got, "3 [~]") {
 		t.Fatalf("the cursor is on %q", got)
 	}
-	m = press(t, m, keyEnter)
-	has(t, screen(m), []string{"#3 Gym", "Date         Tue 29/12/2026"}, nil)
-	m = press(t, m, keyEscape, keys("c")[0])
-	has(t, screen(m), []string{"Comment on #3 Gym", "29/12/2026"}, nil)
-	m = press(t, m, keyEscape, keys("d")[0])
-	if f.get(3).Status != task.Done {
-		t.Error("d on a projected line did not close the current task")
+	// The keys that change a task do nothing, and say which task to use.
+	for _, key := range keys("dxrD") {
+		m = press(t, m, key)
+		has(t, screen(m), []string{"Later repeat: act on task 3, due Tue 29/12/2026", "3 [~]", "a add"}, []string{"Delete", "y delete"})
 	}
-	// The series gave the next task, on this line.
-	has(t, selected(m), []string{"6 [ ]", "Gym"}, nil)
+	m = press(t, m, keys("y")...)
+	if got := f.get(3); got.Status != task.Open || got.Repeat != "every week" || len(got.Events) != 1 {
+		t.Errorf("a key on a later repeat changed the current task: %+v", got)
+	}
+	// The details and the forms open the current task, and say so.
+	m = press(t, m, keyEnter)
+	has(t, screen(m), []string{"Later repeat: this is task 3, due Tue 29/12/2026", "#3 Gym", "Date         Tue 29/12/2026"}, nil)
+	m = press(t, m, keyEscape, keys("c")[0])
+	has(t, screen(m), []string{"Comment on #3 Gym · later repeat: this is task 3, due Tue 29/12/2026"}, nil)
+	m = press(t, m, keyEscape, keys("e")[0])
+	has(t, screen(m), []string{"Edit task #3 · later repeat: this is task 3, due Tue 29/12/2026"}, nil)
+	// A task that is not a later repeat has no such text.
+	m = press(t, m, keyEscape, keyLeft, keys("e")[0])
+	has(t, screen(m), []string{"Edit task #1"}, []string{"repeat:"})
+
+	// The keys read the current task: an error of the store shows.
+	m = press(t, m, keyEscape, keyRight)
+	f.broken()
+	for _, key := range append(keys("dDe"), keyEnter) {
+		has(t, screen(press(t, m, key)), []string{"✗ sql: database is closed", "3 [~]", "a add"}, []string{"Later repeat", "Timeline", "Edit"})
+	}
+}
+
+func TestDashboardSaysThatADeleteEndsTheRepeat(t *testing.T) {
+	f, m := start(t)
+	m = press(t, m, keyDown, keyDown, keyDown, keys("d")[0])
+	// Task 3 is done and task 6 is the current one of the repeat.
+	m = press(t, m, keys("/gym")...)
+	m = press(t, m, keyEnter)
+	has(t, selected(m), []string{"3 [x]"}, nil)
+	m = press(t, m, keys("D")...)
+	has(t, screen(m), []string{`Delete "Gym"? y/n`}, []string{"repeat"})
+	m = press(t, m, keys("n")[0], keyDown, keys("D")[0])
+	has(t, screen(m), []string{`Delete "Gym"? This also ends its repeat (every week). y/n`}, nil)
+	m = press(t, m, keys("y")...)
+	if _, err := f.Get(6); !errors.Is(err, task.ErrNotFound) {
+		t.Errorf("Get after D y: %v", err)
+	}
+	if got := f.get(3); got.Repeat != "none" {
+		t.Errorf("the repeat of the finished task is %q", got.Repeat)
+	}
+}
+
+func TestDashboardCutsALongTitle(t *testing.T) {
+	f := setup(t)
+	long := "Prepare the slides and the numbers of the yearly review for the whole board"
+	f.add(task.Task{Title: long, Date: "today", Tags: []string{"work"}, Repeat: "weekly"})
+	f.add(task.Task{Title: "Gym", Date: "today", Tags: []string{"body"}})
+	m := dashboard(t, f, "", 0)
+	has(t, screen(m), []string{"❯   1 [ ]       medium Prepare the slides and the numbers of… #work (every week)\n", "Gym #body"}, nil)
+	// The cut leaves no space before its mark.
+	m = press(t, m, tea.WindowSizeMsg{Width: 81, Height: 24})
+	has(t, screen(m), []string{"numbers of… #work (every week)"}, nil)
+	// A window with room shows it all, and a narrow one keeps a part of the title.
+	m = press(t, m, tea.WindowSizeMsg{Width: 120, Height: 24})
+	has(t, screen(m), []string{long + " #work (every week)"}, []string{"…"})
+	m = press(t, m, tea.WindowSizeMsg{Width: 40, Height: 24})
+	has(t, screen(m), []string{"medium Prepare the… #wor\n", "Gym #body"}, nil)
+	// The texts outside the dashboard have no width.
+	has(t, ansi.Strip(View(f.view(task.Day, "2026-12-29"), task.Day)), []string{long + " #work"}, nil)
+}
+
+func TestDashboardKeepsQuitInASmallWindow(t *testing.T) {
+	_, m := start(t)
+	m = press(t, m, tea.WindowSizeMsg{Width: 40, Height: 10})
+	has(t, screen(m), []string{"q quit", "a add", "enter open"}, nil)
+	m = press(t, m, keyEnter)
+	has(t, screen(m), []string{"esc back", "q quit"}, nil)
+	m = press(t, m, keyEscape, keys("a")[0])
+	has(t, screen(m), []string{"esc cancel", "ctrl+s save", "ctrl+u clear"}, nil)
 }
 
 func TestDashboardSearches(t *testing.T) {
@@ -245,14 +311,14 @@ func TestDashboardSearches(t *testing.T) {
 	has(t, screen(m), nil, []string{"qd"})
 	m = press(t, m, keys("mom")...)
 	m = press(t, m, keyEnter)
-	has(t, screen(m), []string{`Search "mom"`, "❯   4 [ ] Thu 31/12/2026       medium Call mom", "esc"}, []string{"Pay rent", "Today", "Tue 29/12/2026\n"})
+	has(t, screen(m), []string{`Search "mom"`, "[/ Search]", " 1 Day ", "❯   4 [ ] Thu 31/12/2026       medium Call mom", "esc"}, []string{"Pay rent", "Today", "Tue 29/12/2026\n", "[1 Day]"})
 	m = press(t, m, keys("d")...)
 	if f.get(4).Status != task.Done {
 		t.Error("d did not close the found task")
 	}
 	has(t, screen(m), []string{`Search "mom"`, "4 [x]"}, nil)
 	m = press(t, m, keyEscape)
-	has(t, screen(m), []string{"Today", "Pay rent"}, []string{"Search", "Call mom"})
+	has(t, screen(m), []string{"Today", "Pay rent", "[1 Day]"}, []string{"Search", "Call mom"})
 
 	m = press(t, m, keys("/zebra")...)
 	m = press(t, m, keyEnter)
@@ -328,7 +394,9 @@ func TestDashboardQuits(t *testing.T) {
 
 func TestDashboardShowsTheErrorsOfTheStore(t *testing.T) {
 	f, m := start(t)
+	asked := press(t, m, keys("D")...)
 	f.broken()
+	has(t, screen(press(t, asked, keys("y")...)), []string{"✗ sql: database is closed", "Pay rent"}, []string{"Delete"})
 	if _, err := newModel(f.Store, "", 0); err == nil {
 		t.Error("no error from a dashboard on a closed database")
 	}
@@ -337,7 +405,7 @@ func TestDashboardShowsTheErrorsOfTheStore(t *testing.T) {
 	}
 	// Each key says what failed and keeps the screen.
 	for _, sequence := range [][]tea.Msg{
-		keys("d"), keys("x"), keys("r"), keys("e"), keys("c"), keys("Dy"), {keyEnter}, {keyRight}, {keyTab}, append(keys("/rent"), keyEnter),
+		keys("d"), keys("x"), keys("r"), keys("e"), keys("c"), keys("D"), {keyEnter}, {keyRight}, {keyTab}, append(keys("/rent"), keyEnter),
 	} {
 		next := press(t, m, sequence...)
 		has(t, screen(next), []string{"✗", "database is closed", "Pay rent", "Tue 29/12/2026", "a add"}, []string{"Wed 30/12/2026", "Week]", "Search", "Timeline"})

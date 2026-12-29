@@ -151,6 +151,11 @@ func TestAdd(t *testing.T) {
 		t.Fatalf("second = %+v", second)
 	}
 
+	// No date is today.
+	if got := f.add(Task{Title: "No date", Date: " "}); got.Date != today {
+		t.Fatalf("without a date = %+v, want today", got)
+	}
+
 	// The limits count characters, not bytes.
 	if _, err := f.Add(Task{Title: strings.Repeat("é", MaxTitle), Description: strings.Repeat("é", MaxDescription), Date: today}, strings.Repeat("é", MaxText)); err != nil {
 		t.Fatalf("texts at the limit: %v", err)
@@ -164,7 +169,6 @@ func TestAdd(t *testing.T) {
 		"no title":         {Task{Title: " ", Date: today}, "", "title is required"},
 		"long title":       {Task{Title: strings.Repeat("a", MaxTitle+1), Date: today}, "", "title is too long"},
 		"long description": {Task{Title: "a", Description: strings.Repeat("a", MaxDescription+1), Date: today}, "", "description is too long"},
-		"no date":          {Task{Title: "a"}, "", "invalid date"},
 		"bad date":         {Task{Title: "a", Date: "31/02/2027"}, "", "invalid date"},
 		"bad time":         {Task{Title: "a", Date: today, Time: "25:00"}, "", "invalid time"},
 		"bad priority":     {Task{Title: "a", Date: today, Priority: "urgent"}, "", "invalid priority"},
@@ -474,7 +478,7 @@ func TestSetRepeat(t *testing.T) {
 		t.Fatal(err)
 	}
 	last := got.Events[len(got.Events)-1]
-	if got.Repeat != "every week" || got.Slot != "2026-12-28" || len(got.Events) != 2 || last.Text != "Repeat changed: none to every week" ||
+	if got.Repeat != "every week" || got.Slot != "2026-12-28" || len(got.Events) != 2 || last.Text != "" || last.OldRepeat != "none" || last.NewRepeat != "every week" ||
 		last.OldDate != "2026-12-28" || last.NewDate != "2026-12-28" || last.OldTime != "08:00" || last.NewStatus != Open || got.Moves != 0 {
 		t.Fatalf("with a rule = %+v", got)
 	}
@@ -496,7 +500,7 @@ func TestSetRepeat(t *testing.T) {
 	if got, err = f.Repeat(id, "2 weeks"); err != nil {
 		t.Fatal(err)
 	}
-	if last = got.Events[len(got.Events)-1]; got.Repeat != "every 2 weeks" || last.Text != "Repeat changed: every week to every 2 weeks" || got.Slot != "2026-12-28" || f.count(&Series{}) != 1 {
+	if last = got.Events[len(got.Events)-1]; got.Repeat != "every 2 weeks" || last.Text != "" || last.OldRepeat != "every week" || last.NewRepeat != "every 2 weeks" || got.Slot != "2026-12-28" || f.count(&Series{}) != 1 {
 		t.Fatalf("with another rule = %+v", got)
 	}
 	f.on("2027-01-01")
@@ -510,7 +514,7 @@ func TestSetRepeat(t *testing.T) {
 	if got, err = f.Repeat(next.ID, "none"); err != nil {
 		t.Fatal(err)
 	}
-	if last = got.Events[len(got.Events)-1]; got.Repeat != "none" || got.SeriesID != nil || last.Text != "Repeat changed: every 2 weeks to none" || f.count(&Series{}) != 0 {
+	if last = got.Events[len(got.Events)-1]; got.Repeat != "none" || got.SeriesID != nil || last.Text != "" || last.OldRepeat != "every 2 weeks" || last.NewRepeat != "none" || f.count(&Series{}) != 0 {
 		t.Fatalf("without a rule = %+v", got)
 	}
 	if old := f.get(id); old.Repeat != "none" || old.SeriesID != nil || old.Status != Done {
@@ -891,10 +895,12 @@ func TestViewProjections(t *testing.T) {
 		"01-18: weekly* daily*",
 	})
 
-	// A series whose last task is closed projects nothing: a finished
-	// task that got a rule.
-	f.change(3, Change{Status: ptr(Done)})
+	// A series whose last task is closed projects nothing: an older
+	// version gave a rule to a finished task.
 	if _, err := f.Repeat(3, "day"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.Model(&Task{}).Where("id = 3").Update("status", Done).Error; err != nil {
 		t.Fatal(err)
 	}
 	equal(t, "closed series", days(f.view("2027-01-04", "2027-01-06")), []string{"01-04: weekly plain daily", "01-05: daily*", "01-06: daily*"})
@@ -924,6 +930,7 @@ func TestSearch(t *testing.T) {
 		"a tag filter and a text":      {"water", "home", "Pay the water bill"},
 		"a tag filter is a whole tag":  {"", "hom", ""},
 		"a tag filter with an accent":  {"", "saúde", "Beber água"},
+		"a tag filter without accent":  {"", "Saude", "Beber água"},
 		"nothing matches":              {"zebra", "", ""},
 		"no text and no tag gives all": {"  ", "", "Cancelled thing Call João Beber água Pay the water bill"},
 	} {
@@ -1073,6 +1080,8 @@ func TestClosedDatabase(t *testing.T) {
 		"Change":  func() error { _, err := f.Change(id, Change{Text: "a"}); return err },
 		"Edit":    func() error { _, err := f.Edit(id, "a", "", nil); return err },
 		"Repeat":  func() error { _, err := f.Repeat(id, "day"); return err },
+		"Reason":  func() error { _, err := f.Reason(id, "a"); return err },
+		"Update":  func() error { _, err := f.Update(id, Update{Change: Change{Text: "a"}}); return err },
 		"Delete":  func() error { return f.Delete(id) },
 		"View":    func() error { _, err := f.View(today, today); return err },
 		"Search":  func() error { _, err := f.Search("a", ""); return err },
@@ -1098,5 +1107,286 @@ func TestModels(t *testing.T) {
 	}
 	if pending, err := storage.Pending(db, Models()...); err != nil || len(pending) != 0 {
 		t.Fatalf("Pending = %v, %v; want none", pending, err)
+	}
+}
+
+// A weekday rule pins its weekday: the task keeps its date, and its slot
+// is that weekday on or before the date.
+func TestWeekdayRule(t *testing.T) {
+	f := setup(t)
+	gym := f.add(Task{Title: "Gym", Date: "wednesday", Repeat: "friday"})
+	if gym.Date != "2026-12-30" || gym.Slot != "2026-12-25" || gym.Repeat != "every week" {
+		t.Fatalf("gym = %+v, want Wednesday with the slot of the Friday before", gym)
+	}
+	equal(t, "projections", days(f.view("2026-12-30", "2027-01-08")), []string{
+		"12-30: Gym", "01-01: Gym*", "01-08: Gym*"})
+	if done := f.change(gym.ID, Change{Status: ptr(Done)}); done.Next == nil || done.Next.Date != "2027-01-01" {
+		t.Fatalf("next of the gym = %+v, want Friday 2027-01-01", done.Next)
+	}
+
+	// Without a date, the first such weekday from today, today included.
+	for rule, want := range map[string]string{"tuesday": today, "Fri": "2027-01-01", "every monday": "2027-01-04"} {
+		if got := f.add(Task{Title: rule, Repeat: rule}); got.Date != want || got.Slot != want {
+			t.Errorf("%s without a date = %s/%s, want %s", rule, got.Date, got.Slot, want)
+		}
+	}
+
+	// Another weekday on a weekly task is a real change; the same is not.
+	id := f.add(Task{Title: "Weekly", Date: "2026-12-30", Repeat: "week"}).ID
+	for _, rule := range []string{"wednesday", "week"} {
+		if _, err := f.Repeat(id, rule); !errors.Is(err, ErrNoChange) {
+			t.Errorf("%s: error = %v, want ErrNoChange", rule, err)
+		}
+	}
+	got, err := f.Repeat(id, "monday")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last := got.Events[len(got.Events)-1]; got.Date != "2026-12-30" || got.Slot != "2026-12-30" || got.Series.Start != "2026-12-28" ||
+		last.OldRepeat != "every week" || last.NewRepeat != "every monday" || last.Text != "" || f.count(&Series{}) != 5 {
+		t.Fatalf("pinned to Monday = %+v", got)
+	}
+	if done := f.change(id, Change{Status: ptr(Done)}); done.Next == nil || done.Next.Date != "2027-01-04" {
+		t.Fatalf("next = %+v, want Monday 2027-01-04", done.Next)
+	}
+	// A task without a series, and a rule of another unit.
+	plain := f.add(Task{Title: "Plain", Date: "2026-12-31"}).ID
+	if got, err = f.Repeat(plain, "sat"); err != nil || got.Slot != "2026-12-26" || got.Date != "2026-12-31" || got.Events[1].NewRepeat != "every saturday" {
+		t.Fatalf("a new pinned series = %+v, %v", got, err)
+	}
+}
+
+// The repeat changes only on the current occurrence, and on an open task.
+func TestRepeatOnlyOnTheCurrentOpenTask(t *testing.T) {
+	f := setup(t)
+	first := f.add(Task{Title: "Daily", Date: today, Repeat: "day"})
+	if !first.Current() {
+		t.Fatal("the first task is not the current one")
+	}
+	done := f.change(first.ID, Change{Status: ptr(Done)})
+	if done.Current() || done.Next == nil || !f.get(done.Next.ID).Current() {
+		t.Fatalf("done = %+v, want the next one as the current", done)
+	}
+	for _, rule := range []string{"none", "week"} {
+		if _, err := f.Repeat(first.ID, rule); err == nil || !strings.Contains(err.Error(), "task 1 is a past occurrence: change the repeat on task 2") {
+			t.Errorf("%s on a past occurrence: error = %v", rule, err)
+		}
+	}
+	plain := f.add(Task{Title: "Plain", Date: today})
+	if plain.Current() {
+		t.Fatal("a task without a series is current")
+	}
+	f.change(plain.ID, Change{Status: ptr(Cancelled)})
+	if _, err := f.Repeat(plain.ID, "day"); err == nil || !strings.Contains(err.Error(), "the task is cancelled: reopen it to change its repeat") {
+		t.Errorf("a rule on a closed task: error = %v", err)
+	}
+	if got := f.get(2); got.Repeat != "every day" || len(got.Events) != 1 || f.count(&Series{}) != 1 {
+		t.Fatalf("the current task after the refused changes = %+v", got)
+	}
+}
+
+// Change tells the next occurrence only when it created it.
+func TestNext(t *testing.T) {
+	f := setup(t)
+	id := f.add(Task{Title: "Daily", Date: today, Repeat: "day", Tags: []string{"a"}}).ID
+	if got := f.change(id, Change{Text: "a comment"}); got.Next != nil {
+		t.Fatalf("next after a comment = %+v", got.Next)
+	}
+	got := f.change(id, Change{Status: ptr(Done)})
+	if got.Next == nil || got.Next.ID != id+1 || got.Next.Date != "2026-12-30" || got.Next.Repeat != "every day" || !slices.Equal(got.Next.Tags, []string{"a"}) {
+		t.Fatalf("next = %+v", got.Next)
+	}
+	if got = f.change(id, Change{Status: ptr(Open)}); got.Next != nil {
+		t.Fatalf("next after the reopen = %+v", got.Next)
+	}
+	if got = f.change(id, Change{Status: ptr(Done)}); got.Next != nil {
+		t.Fatalf("next after the second close = %+v", got.Next)
+	}
+}
+
+// No date is after 2200, so no count of slots runs without end.
+func TestDateRange(t *testing.T) {
+	f := setup(t)
+	if _, err := f.Add(Task{Title: "far", Date: "9999-12-31", Repeat: "day"}, ""); err == nil || !strings.Contains(err.Error(), "from 1970 to 2200") {
+		t.Fatalf("a far date: error = %v", err)
+	}
+	id := f.add(Task{Title: "Last", Date: today}).ID
+	if _, err := f.Change(id, Change{Date: ptr("2201-01-01")}); err == nil {
+		t.Fatal("a move to a far date gave no error")
+	}
+	for _, test := range [][2]string{{"1969-12-29", "1970-01-04"}, {"2200-12-29", "2201-01-04"}} {
+		if _, err := f.View(test[0], test[1]); err == nil {
+			t.Errorf("View(%s, %s) gave no error", test[0], test[1])
+		}
+	}
+	if _, err := f.History("", "2201-01-01", "", false); err == nil {
+		t.Error("History to a far date gave no error")
+	}
+	// The series ends after the last date.
+	last := f.add(Task{Title: "Last day", Date: "2200-12-31", Repeat: "day"})
+	if view := f.view("2200-12-31", "2200-12-31"); names(view.Days[0].Tasks) != "Last day" {
+		t.Fatalf("view of the last day = %+v", view)
+	}
+	if got := f.change(last.ID, Change{Status: ptr(Done)}); got.Next != nil || f.count(&Task{}) != 2 {
+		t.Fatalf("after the last day: next = %+v, tasks = %d", got.Next, f.count(&Task{}))
+	}
+	// A far date of an old database ends too.
+	series := Series{Start: "9999-12-31", Every: 1, Unit: Day}
+	if err := f.db.Create(&series).Error; err != nil {
+		t.Fatal(err)
+	}
+	old := Task{Title: "Old", Date: "9999-12-31", Slot: "9999-12-31", Status: Open, Priority: Medium, SeriesID: &series.ID}
+	if err := f.db.Create(&old).Error; err != nil {
+		t.Fatal(err)
+	}
+	f.view(today, "2027-01-31")
+	if got := f.change(old.ID, Change{Status: ptr(Done), Date: ptr(today)}); got.Next != nil {
+		t.Fatalf("next of a far task = %+v", got.Next)
+	}
+}
+
+func TestReason(t *testing.T) {
+	f := setup(t)
+	id := f.add(Task{Title: "Report", Date: today}).ID
+	if _, err := f.Reason(id, "why"); err == nil || !strings.Contains(err.Error(), "task 1 has no move") {
+		t.Fatalf("without a move: error = %v", err)
+	}
+	f.change(id, Change{Date: ptr("tomorrow"), Text: "first"})
+	f.change(id, Change{Date: ptr("friday")})
+	f.change(id, Change{Text: "a comment"})
+	for name, text := range map[string]string{"empty": "  ", "long": strings.Repeat("a", MaxText+1)} {
+		if _, err := f.Reason(id, text); err == nil {
+			t.Errorf("%s reason: no error", name)
+		}
+	}
+	repair := f.breakWrites("UPDATE", "events")
+	if _, err := f.Reason(id, "why"); err == nil {
+		t.Fatal("Reason gave no error when the write is broken")
+	}
+	repair()
+	got, err := f.Reason(id, " the client was away ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Events) != 4 || got.Events[1].Text != "first" || got.Events[2].Text != "the client was away" || got.Events[3].Text != "a comment" {
+		t.Fatalf("events = %+v", got.Events)
+	}
+	if events, err := f.History("", "", "", true); err != nil || len(events) != 2 || events[1].Text != "the client was away" {
+		t.Fatalf("moves = %+v, %v", events, err)
+	}
+	if _, err := f.Reason(id, "again"); err == nil || !strings.Contains(err.Error(), "already has a reason") {
+		t.Fatalf("a second reason: error = %v", err)
+	}
+	if _, err := f.Reason(id+99, "why"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing task: error = %v, want ErrNotFound", err)
+	}
+}
+
+func TestUpdate(t *testing.T) {
+	f := setup(t)
+	id := f.add(Task{Title: "Gym", Date: today, Repeat: "week", Tags: []string{"a"}}).ID
+
+	// The same rule again is not an error: the rest is saved.
+	got, err := f.Update(id, Update{Change: Change{Priority: ptr(High)}, Repeat: ptr("week")})
+	if err != nil || got.Priority != High || len(got.Events) != 2 {
+		t.Fatalf("same rule and a priority = %+v, %v", got, err)
+	}
+	if got, err = f.Update(id, Update{Repeat: ptr("every week")}); err != nil || len(got.Events) != 2 {
+		t.Fatalf("only the same rule = %+v, %v", got, err)
+	}
+	// All in one call. A new rule counts from the new date.
+	got, err = f.Update(id, Update{
+		Change: Change{Text: "busy", Date: ptr("2026-12-31")}, Title: ptr("Gym at home"), Description: ptr("legs"),
+		Tags: []string{"b,c"}, Repeat: ptr("2 weeks"),
+	})
+	if err != nil || got.Title != "Gym at home" || got.Description != "legs" || !slices.Equal(got.Tags, []string{"b", "c"}) ||
+		got.Date != "2026-12-31" || got.Repeat != "every 2 weeks" || len(got.Events) != 4 || got.Next != nil {
+		t.Fatalf("all in one = %+v, %v", got, err)
+	}
+	// Values left out stay; empty tags remove them.
+	if got, err = f.Update(id, Update{Description: ptr("")}); err != nil || got.Title != "Gym at home" || got.Description != "" || len(got.Tags) != 2 {
+		t.Fatalf("only the description = %+v, %v", got, err)
+	}
+	if got, err = f.Update(id, Update{Tags: []string{}}); err != nil || len(got.Tags) != 0 || got.Title != "Gym at home" {
+		t.Fatalf("without tags = %+v, %v", got, err)
+	}
+	// The reason of the last move, afterwards.
+	if _, err = f.Update(id, Update{MoveReason: "why"}); err == nil || !strings.Contains(err.Error(), "already has a reason") {
+		t.Fatalf("a second reason: error = %v", err)
+	}
+	f.change(id, Change{Date: ptr("2027-01-02")})
+	if got, err = f.Update(id, Update{MoveReason: "rain"}); err != nil || got.Events[len(got.Events)-1].Text != "rain" {
+		t.Fatalf("with the reason = %+v, %v", got, err)
+	}
+	// A close tells the next occurrence.
+	if got, err = f.Update(id, Update{Change: Change{Status: ptr(Done)}}); err != nil || got.Next == nil || got.Next.Date != "2027-01-12" {
+		t.Fatalf("done = %+v, %v", got, err)
+	}
+	// The end of the series comes before the close: no next one.
+	next := got.Next.ID
+	if got, err = f.Update(next, Update{Change: Change{Status: ptr(Done)}, Repeat: ptr("none")}); err != nil || got.Next != nil || got.Repeat != "none" || f.count(&Task{}) != 2 {
+		t.Fatalf("done and ended = %+v, %v", got, err)
+	}
+
+	// Nothing to change, a bad value, a missing task: an error and no change.
+	events := len(f.get(id).Events)
+	if _, err = f.Update(id, Update{}); !errors.Is(err, ErrNoChange) {
+		t.Errorf("empty update: error = %v, want ErrNoChange", err)
+	}
+	for name, update := range map[string]Update{
+		"bad rule":            {Change: Change{Text: "x"}, Repeat: ptr("sometimes")},
+		"bad title":           {Change: Change{Text: "x"}, Title: ptr(" ")},
+		"bad date":            {Title: ptr("Other"), Change: Change{Date: ptr("someday")}},
+		"rule on a past task": {Title: ptr("Other"), Change: Change{Text: "x"}, Repeat: ptr("day")},
+		"end on a past task":  {Title: ptr("Other"), Repeat: ptr("none")},
+		"no move":             {Title: ptr("Other"), MoveReason: "x"},
+	} {
+		target := id
+		if name == "no move" {
+			target = next
+		}
+		if name == "end on a past task" {
+			// The series is over: a task with a new one.
+			target = f.add(Task{Title: "Daily", Date: today, Repeat: "day"}).ID
+			f.change(target, Change{Status: ptr(Done)})
+		}
+		if _, err = f.Update(target, update); err == nil || errors.Is(err, ErrNoChange) {
+			t.Errorf("%s: error = %v, want an error", name, err)
+		}
+		if got := f.get(target); got.Title == "Other" {
+			t.Errorf("%s: the title changed", name)
+		}
+	}
+	if got := f.get(id); len(got.Events) != events {
+		t.Fatalf("events = %d after the refused updates, want %d", len(got.Events), events)
+	}
+	if _, err = f.Update(id+99, Update{Change: Change{Text: "x"}}); !errors.Is(err, ErrNotFound) {
+		t.Errorf("missing task: error = %v, want ErrNotFound", err)
+	}
+}
+
+// The timeline is in the order of the ids also when SQLite gives rows
+// without an order in another one.
+func TestEventsOrder(t *testing.T) {
+	f := setup(t)
+	connection, err := f.db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	connection.SetMaxOpenConns(1)
+	if err := f.db.Exec("PRAGMA reverse_unordered_selects = ON").Error; err != nil {
+		t.Fatal(err)
+	}
+	id := f.add(Task{Title: "Report", Date: today}).ID
+	f.change(id, Change{Text: "one"})
+	f.change(id, Change{Text: "two"})
+	var texts []string
+	for _, event := range f.get(id).Events {
+		texts = append(texts, event.Text)
+	}
+	equal(t, "timeline", texts, []string{"", "one", "two"})
+	found, err := f.Search("report", "")
+	if err != nil || len(found) != 1 || found[0].Events[2].Text != "two" {
+		t.Fatalf("Search = %+v, %v", found, err)
 	}
 }

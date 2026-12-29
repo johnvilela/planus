@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
@@ -124,6 +125,39 @@ func TestConnectionSettings(t *testing.T) {
 	}
 	if err := other.Exec("INSERT INTO parents DEFAULT VALUES").Error; err != nil {
 		t.Fatalf("write after the rollback: %v", err)
+	}
+}
+
+// A second writer waits for the first one: the CLI and the MCP server
+// write to the same file.
+func TestSecondWriterWaits(t *testing.T) {
+	path, db := initDB(t, &parent{})
+	other, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx := db.Begin()
+	if tx.Error != nil {
+		t.Fatal(tx.Error)
+	}
+	committed := make(chan error)
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		committed <- tx.Create(&parent{}).Commit().Error
+	}()
+	start := time.Now()
+	if err := other.Create(&parent{}).Error; err != nil {
+		t.Fatalf("the second writer did not wait: %v", err)
+	}
+	if waited := time.Since(start); waited < 200*time.Millisecond {
+		t.Fatalf("the second writer waited %v, want the time of the first one", waited)
+	}
+	if err := <-committed; err != nil {
+		t.Fatal(err)
+	}
+	var count int64
+	if err := db.Model(&parent{}).Count(&count).Error; err != nil || count != 2 {
+		t.Fatalf("parents = %d, %v; want 2", count, err)
 	}
 }
 

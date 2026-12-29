@@ -74,7 +74,15 @@ type Task struct {
 	Moves     int      `gorm:"-"`
 	Overdue   bool     `gorm:"-"`
 	Projected bool     `gorm:"-"`
+	// Next is the next occurrence, when the change that returned the task
+	// created it.
+	Next *Task `gorm:"-" json:"-"`
 }
+
+// Current reports whether the task is the current occurrence of a
+// series: closing it creates the next one, and deleting it ends the
+// repeat. It needs a task from Get or from a change.
+func (t Task) Current() bool { return t.Series != nil && t.Series.current().ID == t.ID }
 
 // Tag is one tag of a task.
 type Tag struct {
@@ -110,6 +118,9 @@ type Event struct {
 	OldTime, NewTime         string
 	OldPriority, NewPriority string
 	OldStatus, NewStatus     string
+	// OldRepeat and NewRepeat are the repeat rule in words, as Describe
+	// gives it, when the event changed it.
+	OldRepeat, NewRepeat string
 
 	// Title is the title of the task. History fills it.
 	Title string `gorm:"-"`

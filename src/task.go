@@ -5,17 +5,13 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"time"
 
 	"planus/src/task"
 	"planus/src/ui"
 )
 
 // long returns a YYYY-MM-DD date as 'Fri 01/01/2027'.
-func long(date string) string {
-	day, _ := time.Parse(time.DateOnly, date)
-	return day.Format("Mon 02/01/2006")
-}
+func long(date string) string { return task.Format(date, "Mon 02/01/2006") }
 
 // view shows the day, the week or the month that has the date.
 func view(std streams, store *task.Store, unit, date string) error {
@@ -38,19 +34,9 @@ func add(std streams, store *task.Store, words []string, flags map[string]string
 	case title == "":
 		return usageError("give a title")
 	}
-	date, given := flags["date"]
-	if !given {
-		date = "today"
-		// A weekday rule starts on its first such day from today: that
-		// is the first one after yesterday.
-		yesterday, _ := task.ParseDate("yesterday", store.Today())
-		if first, err := task.ParseDate(flags["every"], yesterday); err == nil {
-			date = first
-		}
-	}
 	t, err := store.Add(task.Task{
-		Title: title, Description: flags["desc"], Date: date, Time: flags["time"],
-		Priority: flags["priority"], Tags: strings.Fields(flags["tags"]), Repeat: flags["every"],
+		Title: title, Description: flags["desc"], Date: flags["date"], Time: flags["time"],
+		Priority: flags["priority"], Tags: []string{flags["tags"]}, Repeat: flags["every"],
 	}, "")
 	if err != nil {
 		return err
@@ -103,7 +89,11 @@ func change(std streams, store *task.Store, name string, words []string, flags m
 		if err := store.Delete(id); err != nil {
 			return err
 		}
-		return write(std, fmt.Sprintf("Task %d deleted.", id))
+		line := fmt.Sprintf("Task %d deleted.", id)
+		if old.Current() {
+			line += " Its repeat ended: no next occurrence comes."
+		}
+		return write(std, line)
 	case !closes && text == "" && len(flags) == 0 && std.interactive:
 		return ui.Run(store, std.stdin, std.terminal, name, id)
 	case name == "edit" && len(flags) == 0:
@@ -115,45 +105,35 @@ func change(std streams, store *task.Store, name string, words []string, flags m
 	if flags["time"] == "none" {
 		flags["time"] = ""
 	}
-	values := task.Change{Text: text, Date: value(flags, "date"), Time: value(flags, "time"), Priority: value(flags, "priority")}
-	if closes {
-		values.Status = &status[0]
+	update := task.Update{
+		Change: task.Change{Text: text, Date: value(flags, "date"), Time: value(flags, "time"), Priority: value(flags, "priority")},
+		Title:  value(flags, "title"), Description: value(flags, "desc"), Repeat: value(flags, "every"),
 	}
-	t := old
-	err = store.Atomic(func(store *task.Store) (err error) {
-		if values != (task.Change{}) {
-			if t, err = store.Change(id, values); err != nil {
-				return err
-			}
-		}
-		if rule, given := flags["every"]; given {
-			if t, err = store.Repeat(id, rule); err != nil {
-				return err
-			}
-		}
-		title, description, tags := value(flags, "title"), value(flags, "desc"), value(flags, "tags")
-		if title != nil || description != nil || tags != nil {
-			current := strings.Join(old.Tags, " ")
-			t, err = store.Edit(id, *cmp.Or(title, &old.Title), *cmp.Or(description, &old.Description), strings.Fields(*cmp.Or(tags, &current)))
-		}
-		return err
-	})
+	if tags, given := flags["tags"]; given {
+		update.Tags = []string{tags}
+	}
+	if closes {
+		update.Status = &status[0]
+	}
+	said := "comment added"
+	if flags["reason"] == "true" {
+		// The text is the reason of the last move, not a new comment.
+		update.Text, update.MoveReason, said = "", text, "reason recorded"
+	}
+	t, err := store.Update(id, update)
 	if err != nil {
 		return err
 	}
 	if closes {
 		line := fmt.Sprintf("Task %d %s.", id, status[1])
-		// Closing a task that repeats creates its next occurrence.
-		for _, other := range cmp.Or(t.Series, &task.Series{}).Tasks {
-			if other.Status == task.Open && other.Slot > t.Slot {
-				line += fmt.Sprintf(" Next: task %d on %s.", other.ID, long(other.Date))
-			}
+		if t.Next != nil {
+			line += fmt.Sprintf(" Next: task %d on %s.", t.Next.ID, long(t.Next.Date))
 		}
 		return write(std, line)
 	}
 	var parts []string
 	if text != "" {
-		parts = append(parts, "comment added")
+		parts = append(parts, said)
 	}
 	for _, field := range [][3]string{
 		{"title", old.Title, t.Title},
@@ -162,10 +142,15 @@ func change(std streams, store *task.Store, name string, words []string, flags m
 		{"date", long(old.Date), long(t.Date)},
 		{"time", old.Time, t.Time},
 		{"priority", old.Priority, t.Priority},
-		{"repeat", old.Repeat, t.Repeat},
 	} {
 		if field[1] != field[2] {
 			parts = append(parts, fmt.Sprintf("%s %s -> %s", field[0], cmp.Or(field[1], "none"), cmp.Or(field[2], "none")))
+		}
+	}
+	// The new events tell a change of the rule: another weekday is one.
+	for _, event := range t.Events[len(old.Events):] {
+		if event.OldRepeat != event.NewRepeat {
+			parts = append(parts, "repeat "+event.OldRepeat+" -> "+event.NewRepeat)
 		}
 	}
 	return write(std, fmt.Sprintf("Task %d: %s", id, cmp.Or(strings.Join(parts, ", "), "nothing changed")))

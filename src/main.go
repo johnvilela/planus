@@ -31,7 +31,7 @@ Usage:
   planus add <title> [--desc T] [--date D] [--time HH:MM] [--priority P] [--tags "a b"] [--every R]
   planus <id>  |  planus show <id>     One task with its timeline
   planus edit <id> [--title T] [--desc T] [--tags "a b"] [--date D] [--time T] [--priority P] [--every R]
-  planus comment <id> <text> [--date D] [--time T] [--priority P]
+  planus comment <id> <text> [--date D] [--time T] [--priority P] [--reason]
   planus done|cancel|reopen <id> [text]
   planus search [text] [--tag T]
   planus delete <id> --yes
@@ -46,12 +46,16 @@ Values:
   D   today, tomorrow, friday, next friday, 2027-01-31 or 31/01/2027 (default today)
   T   a time as 9:30 or 14:00; 'none' removes it
   P   high, medium or low (default medium)
-  R   day, week, 2 weeks, month, year or a weekday; 'none' ends the repeat
+  R   day, week, 2 weeks, month, year or a weekday; 'none' ends the repeat.
+      A weekday repeats on that day every week, whatever the date of the task
 
 The title and the text are all the words that are not flags: quotes are not
-necessary. Write -- before a text with a word that starts with a dash:
+necessary. A flag value with a space needs them: --every "2 weeks". Tags are
+divided by spaces or commas. Write -- before a text with a word that starts with a dash:
 'planus comment 12 -- -5 units arrived'. A comment with --date or --priority
-moves the task and records the reason. '--tags ""' removes the tags.
+moves the task and records the reason. 'planus comment 12 <text> --reason'
+gives the reason of the last move afterwards. '--tags ""' removes the tags.
+The repeat changes only on the open, current occurrence of a repeating task.
 In a terminal, 'planus add', 'planus edit <id>' and 'planus comment <id>'
 without more open a form.
 
@@ -128,7 +132,7 @@ var commands = map[string]struct {
 	"add":     {-1, []string{"desc", "date", "time", "priority", "tags", "every"}},
 	"show":    {words: 1},
 	"edit":    {1, []string{"title", "desc", "tags", "date", "time", "priority", "every"}},
-	"comment": {-1, []string{"date", "time", "priority"}},
+	"comment": {-1, []string{"date", "time", "priority", "reason"}},
 	"done":    {words: -1}, "cancel": {words: -1}, "reopen": {words: -1},
 	"search": {-1, []string{"tag"}},
 	"delete": {1, []string{"yes"}},
@@ -137,7 +141,7 @@ var commands = map[string]struct {
 var (
 	aliases = map[string]string{"-h": "help", "--help": "help", "--version": "version"}
 	// switches are the flags without a value.
-	switches = []string{"check", "refresh", "yes"}
+	switches = []string{"check", "refresh", "yes", "reason"}
 )
 
 func command(name string, args []string, dashboard bool, std streams) error {
@@ -156,6 +160,11 @@ func command(name string, args []string, dashboard bool, std streams) error {
 		return usageError(err.Error())
 	case spec.words >= 0 && len(words) > spec.words:
 		return usageError("unexpected argument: " + words[spec.words])
+	}
+	for _, flag := range []string{"date", "priority"} {
+		if text, given := flags[flag]; given && strings.TrimSpace(text) == "" {
+			return usageError("--" + flag + " needs a value")
+		}
 	}
 	switch name {
 	case "help":

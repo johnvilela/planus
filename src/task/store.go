@@ -146,17 +146,22 @@ func checkTexts(title, description string) error {
 	return nil
 }
 
+// checkText checks the text of an event.
+func checkText(text string) error {
+	if utf8.RuneCountInString(text) > MaxText {
+		return fmt.Errorf("text is too long: the limit is %d characters", MaxText)
+	}
+	return nil
+}
+
 // parse reads the date, the time and the priority of a task as the user
 // writes them, and checks the text of an event.
 func (s *Store) parse(t *Task, text string) error {
-	var errDate, errTime, errPriority, errText error
+	var errDate, errTime, errPriority error
 	t.Date, errDate = ParseDate(t.Date, s.Today())
 	t.Time, errTime = ParseTime(t.Time)
 	t.Priority, errPriority = ParsePriority(t.Priority)
-	if utf8.RuneCountInString(text) > MaxText {
-		errText = fmt.Errorf("text is too long: the limit is %d characters", MaxText)
-	}
-	return errors.Join(errDate, errTime, errPriority, errText)
+	return errors.Join(errDate, errTime, errPriority, checkText(text))
 }
 
 // event returns the event of a change from old to t.
@@ -182,10 +187,19 @@ func (s *Store) insert(db *gorm.DB, t *Task, text string) error {
 
 // Add creates an open task from the title, description, date, time,
 // priority, tags and repeat rule of t. It reads the date, the time and
-// the priority as the user writes them. text is an optional comment for
-// the timeline.
+// the priority as the user writes them. No date is today, or with a
+// weekday rule the first such day from today on. A weekday rule counts
+// from that weekday on or before the date, and the task keeps its date.
+// text is an optional comment for the timeline.
 func (s *Store) Add(t Task, text string) (Task, error) {
 	every, unit, errRepeat := ParseEvery(t.Repeat)
+	name := pin(t.Repeat)
+	if strings.TrimSpace(t.Date) == "" {
+		t.Date = s.Today()
+		if name >= 0 {
+			t.Date = pinned(day(t.Date).AddDate(0, 0, 6).Format(isoDate), name)
+		}
+	}
 	t = Task{
 		Title: strings.TrimSpace(t.Title), Description: strings.TrimSpace(t.Description),
 		Date: t.Date, Time: t.Time, Priority: t.Priority, Status: Open, Tags: t.Tags,
@@ -195,8 +209,8 @@ func (s *Store) Add(t Task, text string) (Task, error) {
 		return Task{}, err
 	}
 	if every > 0 {
-		t.Slot = t.Date
-		t.Series = &Series{Start: t.Date, Every: every, Unit: unit, Time: t.Time, Priority: t.Priority}
+		t.Slot = pinned(t.Date, name)
+		t.Series = &Series{Start: t.Slot, Every: every, Unit: unit, Time: t.Time, Priority: t.Priority}
 	}
 	if err := s.insert(s.db, &t, text); err != nil {
 		return Task{}, err
@@ -235,9 +249,11 @@ func (s *Store) Edit(id uint, title, description string, tags []string) (Task, e
 // another status: one event with the text and the old and new values,
 // together with the task or not at all. A done or cancelled task takes
 // comments, and other values only with or after its reopen. Closing the
-// current task of a series creates the next one.
+// current task of a series creates the next one, which the task has in
+// Next.
 func (s *Store) Change(id uint, c Change) (Task, error) {
 	text := strings.TrimSpace(c.Text)
+	var next Task
 	err := s.db.Transaction(func(tx *gorm.DB) error {
 		old, err := s.one(tx, id)
 		if err != nil {
@@ -268,22 +284,32 @@ func (s *Store) Change(id uint, c Change) (Task, error) {
 		if err := tx.Select("Date", "Time", "Priority", "Status", "Events").Updates(&t).Error; err != nil {
 			return err
 		}
-		if old.Status != Open || t.Status == Open || t.Series == nil || t.Series.current().ID != id {
+		if old.Status != Open || t.Status == Open || !t.Current() {
 			return nil
 		}
 		// The next occurrence: the first slot after the slot and the date
-		// of the closed one, and not before today.
+		// of the closed one, and not before today. A series stops at the
+		// last date.
 		slot := t.Series.slot(t.Series.after(max(t.Slot, t.Date), s.Today()))
-		return s.insert(tx, &Task{
+		if tooLate(slot) {
+			return nil
+		}
+		next = Task{
 			Title: t.Title, Description: t.Description, Tags: t.Tags,
 			Date: slot, Slot: slot, Time: t.Series.Time, Priority: t.Series.Priority,
 			Status: Open, SeriesID: t.SeriesID,
-		}, "")
+		}
+		return s.insert(tx, &next, "")
 	})
 	if err != nil {
 		return Task{}, err
 	}
-	return s.Get(id)
+	t, err := s.Get(id)
+	if next.ID != 0 && err == nil {
+		next, err = s.Get(next.ID)
+		t.Next = &next
+	}
+	return t, err
 }
 
 // current returns the task with the last slot of the series.
@@ -298,36 +324,51 @@ func (sr Series) current() Task {
 }
 
 // Repeat sets the repeat rule of a task, as ParseEvery reads it, and
-// records it in the timeline. The series counts from the slot of the
-// task from now on, and its next tasks get the time and the priority of
-// the task. A task without a series gets one. The rule "none" ends the
-// series and keeps its tasks.
+// records it in the timeline. Only the open, current task of a series
+// and an open task without a series take a rule, so the event is on the
+// task that the rule changes. The series counts from the slot of the
+// task from now on, or with a weekday rule from that weekday on or
+// before its date, and its next tasks get the time and the priority of
+// the task. The rule "none" ends the series and keeps its tasks.
 func (s *Store) Repeat(id uint, rule string) (Task, error) {
 	every, unit, err := ParseEvery(rule)
 	if err != nil {
 		return Task{}, err
 	}
+	name := pin(rule)
 	err = s.db.Transaction(func(tx *gorm.DB) error {
 		t, err := s.one(tx, id)
 		if err != nil {
 			return err
 		}
 		repeat := Describe(every, unit)
-		if repeat == t.Repeat {
+		switch {
+		case repeat == t.Repeat && (name < 0 || day(t.Series.Start).Weekday() == name):
 			return fmt.Errorf("%w: the task repeats %s", ErrNoChange, repeat)
+		case t.Series != nil && !t.Current():
+			return fmt.Errorf("task %d is a past occurrence: change the repeat on task %d", id, t.Series.current().ID)
+		case t.Status != Open:
+			return fmt.Errorf("the task is %s: reopen it to change its repeat", t.Status)
 		}
-		t.Events = []Event{s.event(t, t, fmt.Sprintf("Repeat changed: %s to %s", t.Repeat, repeat))}
+		if name >= 0 {
+			repeat = "every " + strings.ToLower(name.String())
+		}
+		event := s.event(t, t, "")
+		event.OldRepeat, event.NewRepeat = t.Repeat, repeat
+		t.Events = []Event{event}
 		if every == 0 {
 			// The database takes the series away from its other tasks.
 			err = tx.Delete(t.Series).Error
 			t.SeriesID = nil
 		} else {
-			series := Series{Start: t.Date, Every: every, Unit: unit, Time: t.Time, Priority: t.Priority}
-			if t.Series != nil {
-				series.ID, series.Start = t.Series.ID, t.Slot
+			series := Series{Start: pinned(t.Date, name), Every: every, Unit: unit, Time: t.Time, Priority: t.Priority}
+			if t.Series == nil {
+				t.Slot = series.Start
+			} else if series.ID = t.Series.ID; name < 0 {
+				series.Start = t.Slot
 			}
 			err = tx.Save(&series).Error
-			t.SeriesID, t.Slot = &series.ID, series.Start
+			t.SeriesID = &series.ID
 		}
 		if err != nil {
 			return err
@@ -340,6 +381,114 @@ func (s *Store) Repeat(id uint, rule string) (Task, error) {
 	return s.Get(id)
 }
 
+// Reason gives the reason of the last move of a task afterwards: the
+// text of that event, which must be empty.
+func (s *Store) Reason(id uint, text string) (Task, error) {
+	t, err := s.Get(id)
+	if err != nil {
+		return Task{}, err
+	}
+	text = strings.TrimSpace(text)
+	var move Event
+	for _, event := range t.Events {
+		if event.Moved() {
+			move = event
+		}
+	}
+	switch {
+	case text == "":
+		return Task{}, errors.New("give the reason of the move")
+	case checkText(text) != nil:
+		return Task{}, checkText(text)
+	case move.ID == 0:
+		return Task{}, fmt.Errorf("task %d has no move: add the text as a comment", id)
+	case move.Text != "":
+		return Task{}, fmt.Errorf("the last move of task %d already has a reason: add the text as a comment", id)
+	}
+	if err := s.db.Model(&move).Update("text", text).Error; err != nil {
+		return Task{}, err
+	}
+	return s.Get(id)
+}
+
+// Update is all that one call changes in a task: the values of Change,
+// the texts and the tags of Edit, the rule of Repeat and the reason of
+// Reason. A nil value stays as it is.
+type Update struct {
+	Change
+	Title, Description *string
+	// Tags are all the tags of the task. Nil keeps the ones it has.
+	Tags   []string
+	Repeat *string
+	// MoveReason is the reason of the last move, given afterwards.
+	MoveReason string
+}
+
+// Update changes a task with all the values of u or with none of them.
+// The same repeat rule again is not an error. The task has in Next the
+// occurrence that the change created.
+func (s *Store) Update(id uint, u Update) (Task, error) {
+	var rule string
+	if u.Repeat != nil {
+		rule = *u.Repeat
+	}
+	every, _, errRule := ParseEvery(rule)
+	var next *Task
+	err := s.Atomic(func(s *Store) error {
+		old, err := s.Get(id)
+		if err = errors.Join(err, errRule); err != nil {
+			return err
+		}
+		repeat := func() error {
+			if _, err := s.Repeat(id, rule); !errors.Is(err, ErrNoChange) {
+				return err
+			}
+			return nil
+		}
+		// The end of a series comes first: closing its task then creates
+		// no next one.
+		if u.Repeat != nil && every == 0 {
+			if err := repeat(); err != nil {
+				return err
+			}
+		}
+		edit := u.Title != nil || u.Description != nil || u.Tags != nil
+		if edit {
+			tags := old.Tags
+			if u.Tags != nil {
+				tags = u.Tags
+			}
+			if _, err := s.Edit(id, *cmp.Or(u.Title, &old.Title), *cmp.Or(u.Description, &old.Description), tags); err != nil {
+				return err
+			}
+		}
+		// A call without a value gets the error of Change.
+		if u.Change != (Change{}) || (!edit && u.Repeat == nil && u.MoveReason == "") {
+			changed, err := s.Change(id, u.Change)
+			if err != nil {
+				return err
+			}
+			next = changed.Next
+		}
+		if u.MoveReason != "" {
+			if _, err := s.Reason(id, u.MoveReason); err != nil {
+				return err
+			}
+		}
+		// A new rule comes last: it counts from the new date.
+		if u.Repeat != nil && every > 0 {
+			return repeat()
+		}
+		return nil
+	})
+	if err != nil {
+		return Task{}, err
+	}
+	t, err := s.Get(id)
+	t.Next = next
+	return t, err
+}
+
 // Delete removes a task with its tags and its timeline. The series of
 // the task ends when the task is its current one; its finished tasks
 // stay.
@@ -349,7 +498,7 @@ func (s *Store) Delete(id uint) error {
 		if err != nil {
 			return err
 		}
-		if t.Series != nil && t.Series.current().ID == id {
+		if t.Current() {
 			if err := tx.Delete(t.Series).Error; err != nil {
 				return err
 			}
@@ -394,7 +543,7 @@ func (s *Store) View(from, to string) (View, error) {
 			continue
 		}
 		index := t.Series.after(max(t.Slot, t.Date), today)
-		for slot := t.Series.slot(index); slot <= to; slot = t.Series.slot(index) {
+		for slot := t.Series.slot(index); !tooLate(slot) && slot <= to; slot = t.Series.slot(index) {
 			if slot >= from {
 				projected := t
 				projected.Date, projected.Slot, projected.Time, projected.Priority = slot, slot, t.Series.Time, t.Series.Priority
@@ -429,16 +578,17 @@ func matches(words []string, texts ...string) bool {
 
 // Search returns the tasks of all statuses where every word of text is
 // in the title, the description, a tag or the text of an event, without
-// regard to case and accents. A tag keeps only the tasks that have it.
+// regard to case and accents. A tag keeps only the tasks that have it,
+// also without regard to accents.
 func (s *Store) Search(text, tag string) ([]Task, error) {
 	tasks, err := s.all()
-	words, tags := strings.Fields(fold(text)), NormalizeTags([]string{tag})
+	words, tags := strings.Fields(fold(text)), NormalizeTags([]string{fold(tag)})
 	return slices.DeleteFunc(tasks, func(t Task) bool {
 		texts := append([]string{t.Title, t.Description}, t.Tags...)
 		for _, event := range t.Events {
 			texts = append(texts, event.Text)
 		}
-		return !matches(words, texts...) || (len(tags) > 0 && !slices.Contains(t.Tags, tags[0]))
+		return !matches(words, texts...) || (len(tags) > 0 && !slices.ContainsFunc(t.Tags, func(name string) bool { return fold(name) == tags[0] }))
 	}), err
 }
 

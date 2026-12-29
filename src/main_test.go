@@ -118,7 +118,7 @@ func TestHelpAndVersion(t *testing.T) {
 	for _, args := range [][]string{{"help"}, {"-h"}, {"--help"}, {"add", "--help"}, {"update", "-h"}} {
 		r := planus(args...)
 		r.ok(t, help)
-		for _, word := range []string{"planus day|week|month", "add <title>", "show <id>", "edit <id>", "comment <id>", "done|cancel|reopen", "search", "delete <id> --yes", "init", "setup <claude|codex|opencode>", "mcp", "update [--check|--refresh]", "version", "PLANUS_DB"} {
+		for _, word := range []string{"planus day|week|month", "add <title>", "show <id>", "edit <id>", "comment <id>", "done|cancel|reopen", "search", "delete <id> --yes", "init", "setup <claude|codex|opencode>", "mcp", "update [--check|--refresh]", "version", "PLANUS_DB", `--every "2 weeks"`, "--reason"} {
 			if !strings.Contains(r.out, word) {
 				t.Errorf("help lacks %q", word)
 			}
@@ -203,6 +203,9 @@ func TestViews(t *testing.T) {
 		planus(test.args...).ok(t, page(ui.View(view, test.unit)))
 	}
 	planus("day", "someday").fails(t, 1, `planus: day: invalid date "someday"`)
+	// A date out of the range Planus takes, also as the end of a period.
+	planus("month", "9999-12-01").fails(t, 1, "the year must be from 1970 to 2200")
+	planus("week", "2200-12-31").fails(t, 1, "the year must be from 1970 to 2200")
 
 	found, _ := store.Search("friday", "")
 	planus("search", "friday").ok(t, page(ui.List(found)))
@@ -230,9 +233,22 @@ func TestAdd(t *testing.T) {
 	if last.Title != "Pay" || last.Description != "the rent" || strings.Join(last.Tags, " ") != "bills home" {
 		t.Fatalf("task 6 = %+v", last)
 	}
+	// A weekday rule repeats on its weekday, also with a date of another one.
+	if call := get(t, store, 5); call.Date != "2026-12-30" || call.Slot != "2026-12-28" {
+		t.Fatalf("task 5 = %+v, want the slot of the Monday before", call)
+	}
+	planus("done", "5").ok(t, "Task 5 done. Next: task 7 on Mon 04/01/2027.\n")
+	// Commas and spaces divide tags.
+	planus("add", "Tagged", "--tags", "a,b Work").ok(t, "Task 8 created: Tue 29/12/2026, medium\n")
+	if tagged := get(t, store, 8); strings.Join(tagged.Tags, " ") != "a b work" {
+		t.Fatalf("tags = %q", tagged.Tags)
+	}
 	planus("add", "Bad", "--priority", "urgent").fails(t, 1, `planus: add: invalid priority "urgent"`)
+	planus("add", "Bad", "--priority", "").fails(t, 2, "planus: add: --priority needs a value")
+	planus("add", "Bad", "--date", " ").fails(t, 2, "planus: add: --date needs a value")
+	planus("add", "Bad", "--date", "9999-12-31", "--every", "day").fails(t, 1, "the year must be from 1970 to 2200")
 	planus("add", "Bad", "--every", "sometimes").fails(t, 1, "invalid repeat")
-	if _, err := store.Get(7); err == nil {
+	if _, err := store.Get(9); err == nil {
 		t.Fatal("a bad add created a task")
 	}
 }
@@ -256,6 +272,17 @@ func TestEdit(t *testing.T) {
 	if moved := got.Events[1]; moved.Text != "" || moved.OldDate != "2026-12-29" || moved.NewPriority != task.High {
 		t.Fatalf("event = %+v", moved)
 	}
+
+	// The same rule again is not an error, and the rest is saved. Another
+	// weekday is a change.
+	planus("add", "Gym", "--every", "week").ok(t, "Task 2 created: Tue 29/12/2026, medium, every week\n")
+	planus("edit", "2", "--priority", "high", "--every", "week").ok(t, "Task 2: priority medium -> high\n")
+	planus("edit", "2", "--every", "weekly").ok(t, "Task 2: nothing changed\n")
+	planus("edit", "2", "--every", "monday").ok(t, "Task 2: repeat every week -> every monday\n")
+	planus("done", "2").ok(t, "Task 2 done. Next: task 3 on Mon 04/01/2027.\n")
+	// The repeat changes on the current occurrence, which is open.
+	planus("edit", "2", "--every", "none").fails(t, 1, "planus: edit: task 2 is a past occurrence: change the repeat on task 3\n")
+	planus("edit", "1", "--priority", "").fails(t, 2, "planus: edit: --priority needs a value")
 
 	planus("edit", "1").fails(t, 2, "planus: edit: nothing to change: give a flag")
 	planus("edit", "1", "now").fails(t, 2, "unexpected argument: now")
@@ -283,6 +310,14 @@ func TestComment(t *testing.T) {
 	if len(events) != 4 || events[1].Text != "-5 units -3 arrived" || events[2].Text != "No time today" || !events[2].Moved() {
 		t.Fatalf("events = %+v", events)
 	}
+	// A reason given after a move goes to the move.
+	planus("edit", "1", "--date", "monday").ok(t, "Task 1: date Fri 01/01/2027 -> Mon 04/01/2027\n")
+	planus("comment", "1", "The", "shop", "was", "closed", "--reason").ok(t, "Task 1: reason recorded\n")
+	if events = get(t, store, 1).Events; len(events) != 5 || events[4].Text != "The shop was closed" || !events[4].Moved() {
+		t.Fatalf("events = %+v", events)
+	}
+	planus("comment", "1", "Again", "--reason").fails(t, 1, "already has a reason")
+	planus("comment", "1", "--reason").fails(t, 1, "nothing to change")
 	planus("comment", "1").fails(t, 2, "planus: comment: nothing to change: give a text or a flag")
 	planus("comment", "1", "-5", "units").fails(t, 2, "flag provided but not defined: -5")
 	planus("comment", "99", "hello").fails(t, 1, "task not found: 99")
@@ -299,6 +334,10 @@ func TestStatus(t *testing.T) {
 	planus("reopen", "1", "not", "really").ok(t, "Task 1 reopened.\n")
 	planus("cancel", "2", "no", "need").ok(t, "Task 2 cancelled.\n")
 	planus("done", "3").ok(t, "Task 3 done. Next: task 4 on Mon 11/01/2027.\n")
+
+	// Only the change that creates the next occurrence names it.
+	planus("reopen", "3").ok(t, "Task 3 reopened.\n")
+	planus("done", "3").ok(t, "Task 3 done.\n")
 
 	one, two := get(t, store, 1), get(t, store, 2)
 	if one.Status != task.Open || one.Events[2].Text != "not really" || two.Status != task.Cancelled || two.Events[1].Text != "no need" {
@@ -320,12 +359,18 @@ func TestDelete(t *testing.T) {
 	}
 	planus("delete", "1", "--yes").fails(t, 1, "planus: delete: task not found: 1\n")
 
+	// The delete of the current occurrence of a series ends its repeat.
+	planus("add", "Daily", "--every", "day").ok(t, "Task 2 created: Tue 29/12/2026, medium, every day\n")
+	planus("done", "2").ok(t, "Task 2 done. Next: task 3 on Wed 30/12/2026.\n")
+	planus("delete", "2", "--yes").ok(t, "Task 2 deleted.\n")
+	planus("delete", "3", "--yes").ok(t, "Task 3 deleted. Its repeat ended: no next occurrence comes.\n")
+
 	// A database that is read-only keeps its tasks.
-	planus("add", "Stays").ok(t, "Task 2 created: Tue 29/12/2026, medium\n")
+	planus("add", "Stays").ok(t, "Task 4 created: Tue 29/12/2026, medium\n")
 	if err := os.Chmod(os.Getenv("PLANUS_DB"), 0o400); err != nil {
 		t.Fatal(err)
 	}
-	planus("delete", "2", "--yes").fails(t, 1, "readonly database")
+	planus("delete", "4", "--yes").fails(t, 1, "readonly database")
 }
 
 // A database without tables makes every read and write of the store fail.
@@ -385,9 +430,14 @@ func TestSetup(t *testing.T) {
 	dir := home(t)
 	log := filepath.Join(t.TempDir(), "log")
 	program(t, "claude", `echo "$*" >> '`+log+`'`)
+	// Without a database the setup works and tells how to create it.
 	r := planus("setup", "claude")
-	if r.code != 0 || !strings.Contains(r.out, "Added the MCP server 'planus' to Claude Code") || !strings.HasSuffix(r.out, "Start a new session of Claude Code to use Planus.\n") {
+	if r.code != 0 || !strings.Contains(r.out, "Added the MCP server 'planus' to Claude Code") || !strings.HasSuffix(r.out, "Start a new session of Claude Code to use Planus.\nThe database does not exist yet: run 'planus init' to create it.\n") {
 		t.Fatalf("code %d, stdout %q, stderr %q", r.code, r.out, r.err)
+	}
+	planus("init")
+	if r = planus("setup", "claude"); r.code != 0 || !strings.HasSuffix(r.out, "Start a new session of Claude Code to use Planus.\n") {
+		t.Fatalf("with a database: code %d, stdout %q, stderr %q", r.code, r.out, r.err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, ".claude", "skills", "planus-plan", "SKILL.md")); err != nil {
 		t.Fatal(err)

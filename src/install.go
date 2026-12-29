@@ -69,6 +69,11 @@ func connect(std streams, words []string) error {
 	if err != nil {
 		return err
 	}
+	// The MCP server needs the database. With a home, its path has no error.
+	path, _ := databasePath()
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		lines = append(lines, "The database does not exist yet: run 'planus init' to create it.")
+	}
 	return write(std, strings.Join(lines, "\n"))
 }
 

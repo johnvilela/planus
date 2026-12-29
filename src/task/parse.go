@@ -7,9 +7,23 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
-const isoDate = "2006-01-02"
+const (
+	isoDate = "2006-01-02"
+	// minDate and maxDate are the first and last days that Planus takes.
+	minDate = "1970-01-01"
+	maxDate = "2200-12-31"
+)
+
+// tooLate reports whether a date is after maxDate. A year of five digits
+// sorts before one of four, so the length finds it.
+func tooLate(date string) bool { return len(date) > len(maxDate) || date > maxDate }
+
+// Format returns a YYYY-MM-DD date in a layout of the time package:
+// "Monday" gives its weekday and "Mon 02/01/2006" gives 'Fri 01/01/2027'.
+func Format(date, layout string) string { return day(date).Format(layout) }
 
 // day reads a YYYY-MM-DD date. An invalid date gives the zero time.
 func day(date string) time.Time {
@@ -29,7 +43,8 @@ func weekday(name string) (time.Weekday, bool) {
 
 // ParseDate reads a date and returns it as YYYY-MM-DD. It accepts today,
 // tomorrow, yesterday, YYYY-MM-DD, DD/MM/YYYY and a weekday ("friday",
-// "fri", "next friday"), which is the first such day after today.
+// "fri", "next friday"), which is the first such day after today. A date
+// that the user writes has a year from 1970 to 2200.
 func ParseDate(text, today string) (string, error) {
 	text = strings.ToLower(strings.TrimSpace(text))
 	base := day(today)
@@ -38,7 +53,10 @@ func ParseDate(text, today string) (string, error) {
 	}
 	for _, layout := range []string{isoDate, "2/1/2006"} {
 		if date, err := time.Parse(layout, text); err == nil {
-			return date.Format(isoDate), nil
+			if iso := date.Format(isoDate); iso >= minDate && !tooLate(iso) {
+				return iso, nil
+			}
+			return "", fmt.Errorf("invalid date %q: the year must be from 1970 to 2200", text)
 		}
 	}
 	if name, ok := weekday(strings.TrimPrefix(text, "next ")); ok {
@@ -80,14 +98,15 @@ var (
 )
 
 // ParseEvery reads a repeat rule: "day", "2 weeks", "every 3 months",
-// "weekly", or a weekday, which is every week. An empty text or "none"
-// is no repeat: zero and an empty unit.
+// "weekly", or a weekday ("friday", "every friday"), which is every week
+// on that day. An empty text or "none" is no repeat: zero and an empty
+// unit.
 func ParseEvery(text string) (every int, unit string, err error) {
 	text = strings.ToLower(strings.TrimSpace(text))
 	if text == "" || text == "none" {
 		return 0, "", nil
 	}
-	if _, ok := weekday(text); ok {
+	if pin(text) >= 0 {
 		return 1, Week, nil
 	}
 	if unit, ok := everyWords[text]; ok {
@@ -105,6 +124,24 @@ func ParseEvery(text string) (every int, unit string, err error) {
 		}
 	}
 	return every, found[2], nil
+}
+
+// pin returns the weekday of a weekday rule, or -1 for another rule.
+func pin(rule string) time.Weekday {
+	if name, ok := weekday(strings.TrimPrefix(strings.ToLower(strings.TrimSpace(rule)), "every ")); ok {
+		return name
+	}
+	return -1
+}
+
+// pinned returns the last day with the weekday that is not after the
+// date. Without a weekday, it is the date.
+func pinned(date string, name time.Weekday) string {
+	if name < 0 {
+		return date
+	}
+	last := day(date)
+	return last.AddDate(0, 0, -(int(last.Weekday())-int(name)+7)%7).Format(isoDate)
 }
 
 // Describe returns a repeat rule in words: "every month", "every 2
@@ -147,10 +184,10 @@ func (sr Series) slot(index int) string {
 }
 
 // after returns the index of the first slot later than bound and not
-// before today.
+// before today, or of the first one that is too late.
 func (sr Series) after(bound, today string) int {
 	index := 0
-	for slot := sr.slot(0); slot <= bound || slot < today; slot = sr.slot(index) {
+	for slot := sr.slot(0); !tooLate(slot) && (slot <= bound || slot < today); slot = sr.slot(index) {
 		index++
 	}
 	return index
@@ -171,12 +208,13 @@ func Range(unit, date string) (from, to string) {
 	return first.Format(isoDate), last.Format(isoDate)
 }
 
-// NormalizeTags returns the tags trimmed, in lower case, without '#' and
-// without empty or repeated ones, in alphabetical order.
+// NormalizeTags returns the tags in lower case, without '#' and without
+// empty or repeated ones, in alphabetical order. Commas and spaces
+// divide tags, so "a,b work" is three of them.
 func NormalizeTags(tags []string) []string {
 	var clean []string
-	for _, tag := range tags {
-		if tag = strings.ToLower(strings.TrimSpace(strings.ReplaceAll(tag, "#", ""))); tag != "" {
+	for _, tag := range strings.FieldsFunc(strings.Join(tags, " "), func(r rune) bool { return r == ',' || unicode.IsSpace(r) }) {
+		if tag = strings.ToLower(strings.ReplaceAll(tag, "#", "")); tag != "" {
 			clean = append(clean, tag)
 		}
 	}

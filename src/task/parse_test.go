@@ -29,12 +29,14 @@ func TestParseDate(t *testing.T) {
 		"sat":          "2027-01-02",
 		"thu":          "2026-12-31",
 		"next tuesday": "2027-01-05",
+		"1970-01-01":   "1970-01-01",
+		"31/12/2200":   "2200-12-31",
 	} {
 		if got, err := ParseDate(text, today); err != nil || got != want {
 			t.Errorf("ParseDate(%q) = %q, %v; want %q", text, got, err, want)
 		}
 	}
-	for _, text := range []string{"", "31/02/2027", "2027-02-31", "2027-2-3", "someday", "next", "next week", "fr", "02/03", "tues"} {
+	for _, text := range []string{"", "31/02/2027", "2027-02-31", "2027-2-3", "someday", "next", "next week", "fr", "02/03", "tues", "1969-12-31", "2201-01-01", "9999-12-31", "01/01/2201", "0001-01-01"} {
 		if got, err := ParseDate(text, today); err == nil {
 			t.Errorf("ParseDate(%q) = %q, want an error", text, got)
 		}
@@ -88,6 +90,7 @@ func TestParseEvery(t *testing.T) {
 		"yearly":        {1, Year},
 		"monday":        {1, Week},
 		" Friday ":      {1, Week},
+		"every friday":  {1, Week},
 		"sun":           {1, Week},
 		"1000 days":     {1000, Day},
 	} {
@@ -176,12 +179,32 @@ func TestRange(t *testing.T) {
 }
 
 func TestNormalizeTags(t *testing.T) {
-	got := NormalizeTags([]string{" #Work ", "home", "WORK", "#", "", "#home", "água", "two words"})
-	want := []string{"home", "two words", "work", "água"}
+	got := NormalizeTags([]string{" #Work ", "home", "WORK", "#", "", "#home", "água", "two words", "a,b Work", " , "})
+	want := []string{"a", "b", "home", "two", "words", "work", "água"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("NormalizeTags = %q, want %q", got, want)
 	}
 	if got := NormalizeTags(nil); len(got) != 0 {
 		t.Fatalf("NormalizeTags(nil) = %q, want none", got)
+	}
+}
+
+func TestFormat(t *testing.T) {
+	if got := Format("2027-01-01", "Mon 02/01/2006"); got != "Fri 01/01/2027" {
+		t.Fatalf("Format = %q, want Fri 01/01/2027", got)
+	}
+	if got := Format(today, "Monday"); got != "Tuesday" {
+		t.Fatalf("Format = %q, want Tuesday", got)
+	}
+}
+
+// A date after the last one Planus takes ends every count of slots, also
+// one with a year of five digits, which sorts before the others.
+func TestSlotsEnd(t *testing.T) {
+	if got := (Series{Start: "2200-12-30", Every: 1, Unit: Day}).after("2200-12-31", "2300-01-01"); got != 2 {
+		t.Fatalf("after the last date = %d, want 2", got)
+	}
+	if got := (Series{Start: "9999-12-31", Every: 1, Unit: Day}).after("9999-12-31", today); got != 0 {
+		t.Fatalf("after a start that is too late = %d, want 0", got)
 	}
 }

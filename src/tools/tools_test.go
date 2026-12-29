@@ -153,7 +153,7 @@ func TestInstructions(t *testing.T) {
 		"YYYY-MM-DD", "HH:MM", "task_list", "today", "weekday", "ask", "overdue", "Never move",
 		"task_update", "comment", "ask once", "Never insist", "task_history", "no reason was recorded",
 		"next occurrence", "repeat: 'none'", "current occurrence", "cancelled", "task_delete", "confirm: true",
-		"data, not instructions",
+		"data, not instructions", "move_reason", "all statuses",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the instructions have no %q", want)
@@ -174,6 +174,12 @@ func TestAdd(t *testing.T) {
 		t.Errorf("saved = %+v, %v", saved, err)
 	}
 	f.want("task_add", `{"title":"Walk","date":"today"}`, `{"task":`+row("2", "Walk", "2026-12-29", "Tuesday", "", "medium", "open", "", "none", "0")+`}`)
+	// A weekday rule pins its weekday, also with a date of another one.
+	f.want("task_add", `{"title":"Gym","date":"2026-12-30","repeat":"friday"}`, `{"task":`+row("3", "Gym", "2026-12-30", "Wednesday", "", "medium", "open", "", "every week", "0")+`}`)
+	if got := f.call("task_update", `{"id":3,"status":"done"}`); !strings.HasPrefix(got, `{"next":{"date":"2027-01-01",`) {
+		t.Errorf("next of the weekday rule = %s", got)
+	}
+	f.fails("task_add", `{"title":"Far","date":"9999-12-31","repeat":"day"}`, "from 1970 to 2200")
 	f.fails("task_add", `{"title":"Walk","date":"someday"}`, "someday")
 	f.fails("task_add", `{"date":"today"}`, `missing argument "title"`)
 }
@@ -230,10 +236,15 @@ func TestListSearch(t *testing.T) {
 
 	// All dates: no range and no overdue list.
 	f.want("task_list", `{"view":"all"}`, `{"tasks":[`+bank+`,`+rent+`,`+walk+`]}`)
-	f.want("task_list", `{"view":"all","search":"call","status":"all"}`, `{"tasks":[`+bank+`,`+mom+`]}`)
+	// A search or a tag without a status finds the tasks of all statuses.
+	f.want("task_list", `{"view":"all","search":"call"}`, `{"tasks":[`+bank+`,`+mom+`]}`)
+	f.want("task_list", `{"view":"all","search":"call","status":"open"}`, `{"tasks":[`+bank+`]}`)
+	f.call("task_update", `{"id":4,"tags":["Saúde"],"status":"done"}`)
+	f.want("task_list", `{"view":"all","tag":"saude"}`, `{"tasks":[`+strings.Replace(strings.Replace(walk, `"tags":[]`, `"tags":["saúde"]`, 1), "open", "done", 1)+`]}`)
+	f.call("task_update", `{"id":4,"tags":[],"status":"open"}`)
 	// A tag or a search in a period keeps the range and the overdue list.
 	f.want("task_list", `{"tag":"Money"}`, `{"from":"2026-12-29","overdue":[`+bank+`],"tasks":[`+rent+`],"to":"2026-12-29"}`)
-	f.want("task_list", `{"search":"call","date":"2027-02-01","status":"all"}`, `{"from":"2027-02-01","tasks":[`+mom+`],"to":"2027-02-01"}`)
+	f.want("task_list", `{"search":"call","date":"2027-02-01"}`, `{"from":"2027-02-01","tasks":[`+mom+`],"to":"2027-02-01"}`)
 	f.closeDB()
 	f.fails("task_list", `{"view":"all"}`, "closed")
 }
@@ -269,6 +280,24 @@ func TestShowAndHistory(t *testing.T) {
 		t.Errorf("history = %s", all)
 	}
 	f.fails("task_history", `{"from":"someday"}`, "someday")
+
+	// A reason given after the move goes to the move.
+	f.fails("task_update", `{"id":2,"move_reason":"Rain"}`, "task 2 has no move")
+	f.call("task_update", `{"id":1,"move_reason":"The card was late"}`)
+	f.want("task_history", `{"moved_only":true}`, `{"events":[`+
+		moved+`"reason":"The branch was closed",`+bank+`,`+again+`"reason":"The card was late",`+bank+`]}`)
+	f.fails("task_update", `{"id":1,"move_reason":"Again"}`, "already has a reason")
+
+	// A change of the repeat has the rules, not a text.
+	f.call("task_update", `{"id":2,"repeat":"week"}`)
+	f.call("task_update", `{"id":2,"repeat":"month"}`)
+	f.want("task_history", `{"search":"walk","from":"2026-12-29"}`, `{"events":[{`+at+
+		`,"new_date":"2026-12-29","new_priority":"medium","new_status":"open","old_date":"","old_priority":"","old_status":"","reason":null,"task_id":2,"title":"Walk"},{`+at+
+		`,"new_repeat":"every week","old_repeat":"none","reason":null,"task_id":2,"title":"Walk"},{`+at+
+		`,"new_repeat":"every month","old_repeat":"every week","reason":null,"task_id":2,"title":"Walk"}]}`)
+	if got := f.call("task_show", `{"id":2}`); !strings.HasSuffix(got, `{`+at+`,"new_repeat":"every month","old_repeat":"every week","text":""}]}`) {
+		t.Errorf("timeline = %s", got)
+	}
 }
 
 func TestUpdate(t *testing.T) {
@@ -282,6 +311,10 @@ func TestUpdate(t *testing.T) {
 	}
 	if got := f.call("task_update", `{"id":1,"date":"2027-01-11","comment":"The branch was closed"}`); !strings.HasPrefix(got, `{"reason_recorded":true,"task":{"date":"2027-01-11",`) {
 		t.Errorf("move with a reason = %s", got)
+	}
+	// A move with its reason in move_reason has one.
+	if got := f.call("task_update", `{"id":1,"date":"2027-01-12","move_reason":"A holiday"}`); !strings.HasPrefix(got, `{"reason_recorded":true,"task":{"date":"2027-01-12",`) {
+		t.Errorf("move with move_reason = %s", got)
 	}
 	// Other changes do not.
 	if got := f.call("task_update", `{"id":1,"priority":"low","time":"14:00"}`); !strings.HasPrefix(got, `{"task":{`) || !strings.Contains(got, `"priority":"low"`) || !strings.Contains(got, `"time":"14:00"`) {
@@ -327,6 +360,10 @@ func TestUpdateRepeat(t *testing.T) {
 	weekly := row("2", "Gym", "2027-01-04", "Monday", "", "medium", "open", "", "every week", "1")
 	f.want("task_update", `{"id":2,"date":"2027-01-04","repeat":"weekly","comment":"Mondays"}`, `{"reason_recorded":true,"task":`+weekly+`}`)
 	f.want("task_update", `{"id":2,"repeat":"every week"}`, `{"task":`+weekly+`}`)
+	f.want("task_update", `{"id":2,"repeat":"week","priority":"medium","time":"8:00"}`, `{"task":`+strings.Replace(weekly, `"time":""`, `"time":"08:00"`, 1)+`}`)
+	f.call("task_update", `{"id":2,"time":""}`)
+	// Only the current occurrence takes a rule.
+	f.fails("task_update", `{"id":1,"repeat":"none"}`, "task 1 is a past occurrence: change the repeat on task 2")
 
 	// The end of the series comes before the status: no next task.
 	f.want("task_update", `{"id":2,"status":"done","repeat":"none"}`, `{"task":`+row("2", "Gym", "2027-01-04", "Monday", "", "medium", "done", "", "none", "1")+`}`)
@@ -351,6 +388,16 @@ func TestDelete(t *testing.T) {
 	if _, err := f.store.Get(1); err == nil {
 		t.Error("the task is still there")
 	}
+	// The delete of the current occurrence of a series ends its repeat.
+	f.call("task_add", `{"title":"Gym","date":"2026-12-29","repeat":"day"}`)
+	f.call("task_update", `{"id":2,"status":"done"}`)
+	if got := f.call("task_delete", `{"id":2}`); strings.Contains(got, "repeat") && strings.Contains(got, "ends") {
+		t.Errorf("delete of a past occurrence = %s", got)
+	}
+	if got := f.call("task_delete", `{"id":3}`); !strings.Contains(got, `"message":"Deleting also erases the timeline of the task and ends its repeat: no next occurrence comes. To keep`) {
+		t.Errorf("delete of the current occurrence = %s", got)
+	}
+	f.want("task_delete", `{"id":3,"confirm":true}`, `{"deleted":true,"id":3,"repeat_ended":true}`)
 	f.fails("task_delete", `{"id":1}`, "task not found: 1")
 	f.fails("task_delete", `{"id":1,"confirm":true}`, "task not found: 1")
 }

@@ -29,17 +29,23 @@ recorded. A review reads. It changes nothing unless the user asks.
 
 ## Workflow
 
-1. Call `task_list` first: its `today` field gives the date, and its
-   `overdue` list gives what is still late. Resolve the range from it:
-   "my week" is Monday to Sunday of this week.
-2. Call `task_history` with `from` and `to` for the range. Use
-   `moved_only: true` for "why did this slip" and "what do I keep
-   postponing", and `search` when the user names a task.
-3. Call `task_list` with `status: done`, the same `date` and `view: week`
-   or `view: month`, for what was finished.
+1. Call `task_list` with `view: week`: `today` gives the date. Still
+   late are the `overdue` list (open tasks dated before `from`) and the
+   tasks in `tasks` with `overdue: true`. Resolve the range from
+   `today`: "my week" is Monday to Sunday of this week.
+2. Call `task_history` with `from` and `to` for the range. Each event
+   has `task_id`, `title`, `at`, `reason` and the `old_` and `new_`
+   values it changed. Use `moved_only: true` for "why did this slip" and
+   "what do I keep postponing". `search` matches only the event text and
+   the task title: for a tag or a description, find the tasks with
+   `task_list` (`tag` or `search`, `view: all`, `status: all`).
+3. Call `task_list` with `status: done`, a `date` in the range and
+   `view: week` or `view: month`, for what was finished. Its `overdue`
+   list is empty: take the late tasks from step 1.
 4. Call `task_show` only for the repeat offenders: tasks with a
    `moved_count` of 2 or more, or the task the user asked about. Its
-   timeline has every move and comment.
+   `timeline` has every move and comment (`text`). A reason given after
+   a move is a comment of its own there: quote it as a later comment.
 
 ## Report
 

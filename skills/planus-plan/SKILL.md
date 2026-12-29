@@ -30,12 +30,14 @@ Show what the user has to do, and move tasks only when the user says so.
 
 1. Call `task_list` with `view: day` or `view: week`. Give `date` only
    when the user asks about a day other than today.
-2. Show one short list in this order: the `overdue` tasks first, with
-   their date and `moved_count`; then the tasks with a `time`, earliest
-   first; then the rest, `high` before `medium` before `low`. For a week,
-   group by date and weekday. Show title, time, priority and tags. Keep
-   the ids for yourself.
-3. If something is overdue or the day is too full, propose the moves in
+2. Show one short list. Late tasks first, with their date and
+   `moved_count`: the `overdue` list (open tasks dated before `from`;
+   absent when the range has no today) and each task in `tasks` with
+   `overdue: true` (late, but dated inside a week or month). Then the
+   rest of `tasks` in the order given; for a week, group by `date` and
+   `weekday`. Show title, time, priority and tags. Keep the ids for
+   yourself.
+3. If something is late or the day is too full, propose the moves in
    one table. Do not write yet.
 
    | Task | From | To | Why |
@@ -53,8 +55,14 @@ Show what the user has to do, and move tasks only when the user says so.
 ## Other requests
 
 - "I did X": `task_update` with `status: done`. "Drop X": `cancelled`.
-  "Open it again": `open`.
-- "Add X on Friday": `task_add` with `title` and `date`. Send `time`,
-  `priority`, `tags` and `repeat` only when the user gave them.
-- To find a task, use `task_list` with `search` or `tag`, and
-  `view: all` when it can be on any date.
+  "Open it again": `open`. When the result has `next`, tell its date. To
+  end a series, send `repeat: none` in the same call.
+- "Add X on Friday": `task_add` with `title` and `date` (both needed).
+  Send `time`, `priority`, `tags` and `repeat` only when the user gave
+  them. `task_update` with `tags: []` removes the tags and `time: ""`
+  the time; `tags` replaces all the tags.
+- To find a task, use `task_list` with `search` (title, description,
+  tags and comments) or `tag`, and `view: all` for any date: it has no
+  `from`, `to` or `overdue` list. Only open tasks come back: send
+  `status: all` to find a finished or cancelled one. These results have
+  no projected tasks.

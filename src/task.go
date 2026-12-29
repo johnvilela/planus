@@ -112,9 +112,6 @@ func change(std streams, store *task.Store, name string, words []string, flags m
 		return usageError("nothing to change: give a text or a flag")
 	}
 
-	// shortcut: the three writes are not one transaction, so a failure of
-	// a later one keeps the earlier ones. Give the store one call for all
-	// when that hurts.
 	if flags["time"] == "none" {
 		flags["time"] = ""
 	}
@@ -123,22 +120,26 @@ func change(std streams, store *task.Store, name string, words []string, flags m
 		values.Status = &status[0]
 	}
 	t := old
-	if values != (task.Change{}) {
-		if t, err = store.Change(id, values); err != nil {
-			return err
+	err = store.Atomic(func(store *task.Store) (err error) {
+		if values != (task.Change{}) {
+			if t, err = store.Change(id, values); err != nil {
+				return err
+			}
 		}
-	}
-	if rule, given := flags["every"]; given {
-		if t, err = store.Repeat(id, rule); err != nil {
-			return err
+		if rule, given := flags["every"]; given {
+			if t, err = store.Repeat(id, rule); err != nil {
+				return err
+			}
 		}
-	}
-	title, description, tags := value(flags, "title"), value(flags, "desc"), value(flags, "tags")
-	if title != nil || description != nil || tags != nil {
-		current := strings.Join(old.Tags, " ")
-		if t, err = store.Edit(id, *cmp.Or(title, &old.Title), *cmp.Or(description, &old.Description), strings.Fields(*cmp.Or(tags, &current))); err != nil {
-			return err
+		title, description, tags := value(flags, "title"), value(flags, "desc"), value(flags, "tags")
+		if title != nil || description != nil || tags != nil {
+			current := strings.Join(old.Tags, " ")
+			t, err = store.Edit(id, *cmp.Or(title, &old.Title), *cmp.Or(description, &old.Description), strings.Fields(*cmp.Or(tags, &current)))
 		}
+		return err
+	})
+	if err != nil {
+		return err
 	}
 	if closes {
 		line := fmt.Sprintf("Task %d %s.", id, status[1])

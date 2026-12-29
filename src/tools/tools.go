@@ -59,10 +59,13 @@ func taskResult(t task.Task) taskJSON {
 	}
 }
 
+// service runs the tools on a store.
+type service struct{ store *task.Store }
+
 // eventResult is an event in a result: when it was recorded, and the old
 // and new values that it changed.
-func eventResult(e task.Event) map[string]any {
-	result := map[string]any{"at": e.At.Local().Format("2006-01-02 15:04")}
+func (s service) eventResult(e task.Event) map[string]any {
+	result := map[string]any{"at": e.At.In(s.store.Now().Location()).Format("2006-01-02 15:04")}
 	for _, value := range [][3]string{
 		{"date", e.OldDate, e.NewDate}, {"time", e.OldTime, e.NewTime},
 		{"priority", e.OldPriority, e.NewPriority}, {"status", e.OldStatus, e.NewStatus},
@@ -87,15 +90,10 @@ func current(t task.Task) uint {
 	return last.ID
 }
 
-// service runs the tools on a store.
-type service struct{ store *task.Store }
-
 // result adds today to the result of a tool.
-// shortcut: the store gives its day and not its clock, so the time is of
-// the clock of the machine; use the clock of the store when it has one.
 func (s service) result(values map[string]any) (any, error) {
 	date := s.store.Today()
-	values["today"] = map[string]string{"date": date, "weekday": weekday(date), "time": time.Now().Format("15:04")}
+	values["today"] = map[string]string{"date": date, "weekday": weekday(date), "time": s.store.Now().Format("15:04")}
 	return values, nil
 }
 
@@ -172,7 +170,7 @@ func (s service) show(a idArgs) (any, error) {
 	}
 	timeline := make([]map[string]any, len(t.Events))
 	for i, event := range t.Events {
-		timeline[i] = eventResult(event)
+		timeline[i] = s.eventResult(event)
 		timeline[i]["text"] = event.Text
 	}
 	return s.result(map[string]any{"task": taskResult(t), "timeline": timeline})
@@ -192,7 +190,7 @@ func (s service) history(a historyArgs) (any, error) {
 	}
 	results := make([]map[string]any, len(events))
 	for i, event := range events {
-		results[i] = eventResult(event)
+		results[i] = s.eventResult(event)
 		results[i]["task_id"], results[i]["title"], results[i]["reason"] = event.TaskID, event.Title, nil
 		if event.Text != "" {
 			results[i]["reason"] = event.Text
@@ -256,18 +254,18 @@ func (s service) update(a updateArgs) (any, error) {
 	}
 	edit := a.Title != nil || a.Description != nil || a.Tags != nil
 	change := a.Comment != "" || a.Date != nil || a.Time != nil || a.Priority != nil || a.Status != nil
-	repeat := func() (task.Task, error) { return s.store.Repeat(a.ID, rule) }
+	repeat := func(store *task.Store) (task.Task, error) { return store.Repeat(a.ID, rule) }
 	// The same rule again is not an error.
 	repeats := a.Repeat != nil && task.Describe(every, unit) != before.Repeat
 
-	var steps []func() (task.Task, error)
+	var steps []func(*task.Store) (task.Task, error)
 	// The end of a series comes first: closing its task then creates no
 	// next one. A new rule comes last: it counts from the new date.
 	if repeats && every == 0 {
 		steps = append(steps, repeat)
 	}
 	if edit {
-		steps = append(steps, func() (task.Task, error) {
+		steps = append(steps, func(store *task.Store) (task.Task, error) {
 			title, description, tags := before.Title, before.Description, before.Tags
 			if a.Title != nil {
 				title = *a.Title
@@ -278,25 +276,30 @@ func (s service) update(a updateArgs) (any, error) {
 			if a.Tags != nil {
 				tags = a.Tags
 			}
-			return s.store.Edit(a.ID, title, description, tags)
+			return store.Edit(a.ID, title, description, tags)
 		})
 	}
 	// A call without a value gets the error of the store.
 	if change || (!edit && a.Repeat == nil) {
-		steps = append(steps, func() (task.Task, error) {
-			return s.store.Change(a.ID, task.Change{Text: a.Comment, Date: a.Date, Time: a.Time, Priority: a.Priority, Status: a.Status})
+		steps = append(steps, func(store *task.Store) (task.Task, error) {
+			return store.Change(a.ID, task.Change{Text: a.Comment, Date: a.Date, Time: a.Time, Priority: a.Priority, Status: a.Status})
 		})
 	}
 	if repeats && every > 0 {
 		steps = append(steps, repeat)
 	}
-	// shortcut: each step is its own transaction, so a step that fails
-	// keeps the ones before it; make the store do all in one when that hurts.
 	after := before
-	for _, step := range steps {
-		if after, err = step(); err != nil {
-			return nil, err
+	// All the steps or none.
+	err = s.store.Atomic(func(store *task.Store) (err error) {
+		for _, step := range steps {
+			if after, err = step(store); err != nil {
+				break
+			}
 		}
+		return err
+	})
+	if err != nil {
+		return nil, err
 	}
 	result := map[string]any{"task": taskResult(after)}
 	if after.Date != before.Date {

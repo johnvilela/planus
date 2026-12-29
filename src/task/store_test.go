@@ -601,6 +601,40 @@ func TestEdit(t *testing.T) {
 	}
 }
 
+func TestAtomic(t *testing.T) {
+	f := setup(t)
+	id := f.add(Task{Title: "Call", Date: today}).ID
+	// All the steps or none: a late step that fails undoes the earlier ones.
+	late := func(fail func(*Store) error) error {
+		return f.Atomic(func(s *Store) error {
+			if _, err := s.Edit(id, "Call the bank", "", []string{"money"}); err != nil {
+				return err
+			}
+			if _, err := s.Change(id, Change{Text: "Moved", Date: ptr("2027-01-01")}); err != nil {
+				return err
+			}
+			return fail(s)
+		})
+	}
+	if err := late(func(s *Store) error { _, err := s.Repeat(id, "sometimes"); return err }); err == nil || !strings.Contains(err.Error(), "sometimes") {
+		t.Fatalf("a bad rule gave %v", err)
+	}
+	repair := f.breakWrites("INSERT", "series")
+	if err := late(func(s *Store) error { _, err := s.Repeat(id, "week"); return err }); err == nil || !strings.Contains(err.Error(), "broken") {
+		t.Fatalf("a broken write gave %v", err)
+	}
+	repair()
+	if got := f.get(id); got.Title != "Call" || got.Tags != nil || got.Date != today || len(got.Events) != 1 || f.count(&Series{}) != 0 {
+		t.Fatalf("after the failures the task is %+v, want no change", got)
+	}
+	if err := late(func(s *Store) error { _, err := s.Repeat(id, "week"); return err }); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.get(id); got.Title != "Call the bank" || got.Date != "2027-01-01" || got.Repeat != "every week" || len(got.Events) != 3 {
+		t.Fatalf("after the update the task is %+v", got)
+	}
+}
+
 func TestDelete(t *testing.T) {
 	f := setup(t)
 	keep := f.add(Task{Title: "Keep", Date: today, Tags: []string{"a"}}).ID
@@ -980,8 +1014,8 @@ func TestLocalDays(t *testing.T) {
 	f := setup(t)
 	f.now = time.Date(2026, 12, 29, 23, 30, 0, 0, time.FixedZone("behind", -3*60*60))
 	added := f.add(Task{Title: "Late", Date: "today"})
-	if added.Date != today || f.Today() != today {
-		t.Fatalf("date = %s, today = %s; want %s", added.Date, f.Today(), today)
+	if added.Date != today || f.Today() != today || !f.Now().Equal(f.now) || f.Now().Location() != f.now.Location() {
+		t.Fatalf("date = %s, today = %s, now = %s; want %s", added.Date, f.Today(), f.Now(), today)
 	}
 	if got := added.Events[0].At.Format(time.RFC3339); got != "2026-12-30T02:30:00Z" {
 		t.Fatalf("event at %s, want 2026-12-30T02:30:00Z", got)

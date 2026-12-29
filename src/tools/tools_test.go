@@ -16,7 +16,7 @@ import (
 )
 
 // fixture is the server on a new database. The clock is fixed on the
-// Tuesday 2026-12-29 at 10:00, local time.
+// Tuesday 2026-12-29 at 10:00, in a zone that no machine has.
 type fixture struct {
 	t      *testing.T
 	server *mcp.Server
@@ -35,7 +35,7 @@ func setup(t *testing.T) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store := task.New(db, func() time.Time { return time.Date(2026, 12, 29, 10, 0, 0, 0, time.Local) })
+	store := task.New(db, func() time.Time { return time.Date(2026, 12, 29, 10, 0, 0, 0, time.FixedZone("store", 13*60*60+7*60)) })
 	return &fixture{t: t, server: Server(store, "1.2.3"), store: store, closeDB: func() {
 		connection, _ := db.DB()
 		connection.Close()
@@ -65,8 +65,7 @@ func (f *fixture) call(name, arguments string) string {
 		f.t.Fatal(err)
 	}
 	today, _ := values["today"].(map[string]any)
-	clock, _ := today["time"].(string)
-	if today["date"] != "2026-12-29" || today["weekday"] != "Tuesday" || !regexp.MustCompile(`^\d\d:\d\d$`).MatchString(clock) {
+	if today["date"] != "2026-12-29" || today["weekday"] != "Tuesday" || today["time"] != "10:00" {
 		f.t.Errorf("%s: today = %v", name, values["today"])
 	}
 	delete(values, "today")
@@ -305,6 +304,11 @@ func TestUpdate(t *testing.T) {
 	f.fails("task_update", `{"id":1,"repeat":"sometimes"}`, "sometimes")
 	f.fails("task_update", `{"id":1,"title":""}`, "title is required")
 	f.fails("task_update", `{"id":1,"date":"someday"}`, "someday")
+	// A later step that fails undoes the earlier ones.
+	f.fails("task_update", `{"id":1,"title":"Lost","status":"open","date":"someday"}`, "someday")
+	if after, err := f.store.Get(1); err != nil || after.Title != saved.Title || after.Status != task.Done {
+		t.Errorf("after a failed update the task is %+v, %v", after, err)
+	}
 }
 
 func TestUpdateRepeat(t *testing.T) {

@@ -31,8 +31,17 @@ type Store struct {
 // its zone gives the local day.
 func New(db *gorm.DB, now func() time.Time) *Store { return &Store{db: db, now: now} }
 
+// Now returns the time of the clock of the store, in its zone.
+func (s *Store) Now() time.Time { return s.now() }
+
 // Today returns the local day, as YYYY-MM-DD.
 func (s *Store) Today() string { return s.now().Format(isoDate) }
+
+// Atomic runs steps on a store whose writes are one transaction: an
+// error of steps undoes all of them.
+func (s *Store) Atomic(steps func(*Store) error) error {
+	return s.db.Transaction(func(tx *gorm.DB) error { return steps(&Store{db: tx, now: s.now}) })
+}
 
 // Change is what happens to a task: a comment, new values, or both. A
 // nil value stays as it is.

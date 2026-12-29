@@ -263,6 +263,13 @@ func TestEdit(t *testing.T) {
 	planus("edit", "1", "--date", "someday").fails(t, 1, "invalid date")
 	planus("edit", "1", "--every", "sometimes").fails(t, 1, "invalid repeat")
 	planus("edit", "1", "--title", strings.Repeat("x", 101)).fails(t, 1, "title is too long")
+
+	// A later part that fails undoes the earlier ones.
+	planus("edit", "1", "--date", "monday", "--every", "sometimes").fails(t, 1, "invalid repeat")
+	planus("edit", "1", "--priority", "low", "--every", "week", "--title", strings.Repeat("x", 101)).fails(t, 1, "title is too long")
+	if after := get(t, store, 1); after.Date != got.Date || after.Priority != got.Priority || after.Repeat != "none" || len(after.Events) != len(got.Events) {
+		t.Fatalf("after the failed edits task 1 = %+v, want %+v", after, got)
+	}
 }
 
 func TestComment(t *testing.T) {
@@ -512,8 +519,27 @@ func TestRefreshFailures(t *testing.T) {
 		t.Fatal(err)
 	}
 	r = planus("update", "--refresh")
-	if r.code != 1 || !strings.Contains(r.err, "The copy of the database from before is "+backup) {
+	if r.code != 1 || !strings.Contains(r.err, "The database could not be put back") || !strings.Contains(r.err, "The copy of the database from before is "+backup) {
 		t.Fatalf("code %d, stdout %q, stderr %q", r.code, r.out, r.err)
+	}
+
+	// The migration fails after it changed the database: two tasks of a
+	// series have the same slot. The database comes back as it was.
+	path, backup = old(t)
+	db, err := storage.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("CREATE TABLE tasks (id integer PRIMARY KEY, series_id integer, slot text); INSERT INTO tasks (series_id, slot) VALUES (1, 'x'), (1, 'x')").Error; err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(path)
+	r = planus("update", "--refresh")
+	if r.code != 1 || !strings.Contains(r.err, "The database is as it was before. Its copy is "+backup) {
+		t.Fatalf("code %d, stdout %q, stderr %q", r.code, r.out, r.err)
+	}
+	if after, _ := os.ReadFile(path); !bytes.Equal(after, before) {
+		t.Fatal("the failed migration changed the database")
 	}
 
 	// A folder is not a database.

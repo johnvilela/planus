@@ -114,7 +114,11 @@ func migrate(std streams) error {
 		return fmt.Errorf("copy the database: %w", err)
 	}
 	if _, err := storage.Init(path, task.Models()...); err != nil {
-		return fmt.Errorf("%w. The copy of the database from before is %s", err, backup)
+		// A migration that failed can leave a part of its changes.
+		if restore := os.WriteFile(path, content, 0o600); restore != nil {
+			return fmt.Errorf("%w. The database could not be put back (%v). The copy of the database from before is %s", err, restore, backup)
+		}
+		return fmt.Errorf("%w. The database is as it was before. Its copy is %s", err, backup)
 	}
 	return write(std, "✓ Database updated: "+path+"\nCopy of the database: "+backup+"\nDelete it when the new version works for you.")
 }

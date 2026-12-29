@@ -9,6 +9,7 @@ require (
 	github.com/charmbracelet/colorprofile v0.4.3
 	github.com/charmbracelet/x/term v0.2.2
 	gorm.io/driver/sqlite v1.6.0
+	golang.org/x/text v0.20.0
 	gorm.io/gorm v1.31.2
 )
 
@@ -31,5 +32,4 @@ require (
 	github.com/xo/terminfo v1.0.0 // indirect
 	golang.org/x/sync v0.22.0 // indirect
 	golang.org/x/sys v0.47.0 // indirect
-	golang.org/x/text v0.20.0 // indirect
 )

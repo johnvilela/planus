@@ -61,6 +61,8 @@ Keep it short, in three parts:
   date to the new date, and the reason in quotes or "no reason recorded".
   `Call the bank: Mon 2027-01-04 to Fri 2027-01-08, "the branch was closed"`
 - **Still overdue**: title, date, and how many times it moved.
+  When the task has `subtasks`, add its progress: "2 of 5 steps done".
+  The timeline does not record subtasks: do not say when a step was done.
 
 Then, apart from the reasons, a part named **Patterns** when the data
 shows one: "Moved 4 times, each time from a Monday" or "3 of the 5 moved

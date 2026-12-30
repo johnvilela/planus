@@ -116,6 +116,22 @@ $ planus reopen 2
 Task 2 reopened.
 ```
 
+A task can have subtasks: a to-do list inside it, where each item is only a title that is done or not. They give the task a progress bar in the views. `planus sub <id> <title>` adds one, `--done`, `--undo` and `--remove` take the number of a subtask or several (`--done "1 3"`), and `planus sub <id>` shows the list:
+
+```console
+$ planus sub 1 Find the contract number
+#1 Call the bank
+Subtasks ░░░░░░░░░░░░░░░░░░░░ 0/1
+   1 [ ] Find the contract number
+$ planus sub 1 Write down the questions --done 1
+#1 Call the bank
+Subtasks ██████████░░░░░░░░░░ 1/2
+   1 [x] Find the contract number
+   2 [ ] Write down the questions
+```
+
+The timeline does not record subtasks, and the task stays open when all of them are done. The next occurrence of a task that repeats gets the same subtasks, not done.
+
 `planus day`, `planus week` (Monday to Sunday) and `planus month` show the period that has a date, today by default: `planus week "next monday"`, `planus month 2027-01-10`. The marks are `[ ]` open, `[!]` overdue, `[x]` done, `[-]` cancelled and `[~]` a later occurrence of a task that repeats.
 
 ```console
@@ -131,14 +147,14 @@ Mon 28/12/2026
     2 [!]       medium Send the sales report #sales #work
 
 Fri 01/01/2027
-    1 [ ] 09:30 medium Call the bank #bank #money
+    1 [ ] 09:30 medium Call the bank ██░░░ 1/2 #bank #money
 ```
 
-`search` looks for every word in the title, the description, the tags and the comments, in tasks of every date and status, without regard to case and accents; `--tag` keeps the tasks with one tag, also without regard to accents. `delete` also erases the timeline, so it needs `--yes`. The delete of the current occurrence of a repeating task also ends its repeat, and the command says so:
+`search` looks for every word in the title, the description, the tags, the comments and the subtasks, in tasks of every date and status, without regard to case and accents; `--tag` keeps the tasks with one tag, also without regard to accents. `delete` also erases the timeline, so it needs `--yes`. The delete of the current occurrence of a repeating task also ends its repeat, and the command says so:
 
 ```console
 $ planus search branch
-    1 [ ] Fri 01/01/2027 09:30 medium Call the bank #bank #money
+    1 [ ] Fri 01/01/2027 09:30 medium Call the bank ██░░░ 1/2 #bank #money
 $ planus search --tag work
     2 [!] Mon 28/12/2026       medium Send the sales report #sales #work
 $ planus delete 2 --yes
@@ -155,7 +171,8 @@ In a terminal, `planus` without a command opens the dashboard. When the output i
 | `←` `→` | Period before and after |
 | `t` | Back to today |
 | `↑` `↓` or `k` `j` | Move in the list |
-| `enter` | Open the task with its timeline (`esc` goes back) |
+| `enter` | Open the task with its subtasks and its timeline (`esc` goes back) |
+| `s`, `tab`, `space`, `X` | In an open task: add subtasks (each `enter` adds one), go to the next subtask, check or uncheck it, remove it |
 | `a`, `e`, `c` | Add a task, edit its texts, comment or move it |
 | `d`, `x`, `r` | Done, cancel, reopen |
 | `D` | Delete, after `y` |
@@ -182,11 +199,12 @@ planus setup claude    # or codex, or opencode
 | `task_history` | The events of all tasks in a range of dates: comments, moves and their reasons |
 | `task_add` | Creates a task |
 | `task_update` | Comments, moves, finishes, cancels, reopens or edits a task, changes its repeat rule, or gives the reason of its last move afterwards (`move_reason`) |
+| `task_subtasks` | Adds subtasks to a task, finishes them, opens them again or removes them, by their number |
 | `task_delete` | Deletes a task and its timeline, only with `confirm: true`. It tells when the delete also ends a repeat |
 
 ## Database
 
-The data is one SQLite file: the path in the `PLANUS_DB` environment variable, or `~/.planus/planus.db` without it. `planus init` creates it, or applies the migrations of a new version; the install script runs it for you. Before an update changes the database, a copy stays beside it.
+The data is one SQLite file: the path in the `PLANUS_DB` environment variable, or `~/.planus/planus.db` without it. `planus init` creates it, or applies the migrations of a new version; the install script runs it for you. With a database of an older version, the other commands stop and tell you to run it. Before an update changes the database, a copy stays beside it.
 
 ## Development
 

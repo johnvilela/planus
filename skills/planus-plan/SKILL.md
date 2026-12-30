@@ -71,8 +71,15 @@ Show what the user has to do, and move tasks only when the user says so.
   also when `date` is another day: the task keeps its date and the next
   ones fall on the weekday. `task_update` with `tags: []` removes the tags and `time: ""`
   the time; `tags` replaces all the tags.
+- "Break X into steps", "add a checklist": `task_subtasks` with `add`,
+  the titles in the order given; `task_add` takes them in `subtasks`.
+  "I did the first step": `task_subtasks` with `done: [1]`; `undone`
+  opens a step again and `remove` drops it. The numbers are the `number`
+  of each item in `subtasks` of the task. Show the progress as "2 of 5
+  steps done". All steps done does not finish the task: ask before you
+  send `status: done`. Add steps only when the user asks for them.
 - To find a task, use `task_list` with `search` (title, description,
-  tags and comments) or `tag`, and `view: all` for any date: it has no
+  tags, comments and subtasks) or `tag`, and `view: all` for any date: it has no
   `from`, `to` or `overdue` list. With `search` or `tag`, tasks of all
   statuses come back: send `status: open` to keep only the open ones.
   These results have no projected tasks.

@@ -102,7 +102,7 @@ type listArgs struct {
 	Date   string `json:"date,omitempty" mcp:"A day of the period, YYYY-MM-DD. Default: today."`
 	Status string `json:"status,omitempty" enum:"open,done,cancelled,all" mcp:"Default: open, or all with tag or search. A projected task counts as open."`
 	Tag    string `json:"tag,omitempty" mcp:"Keep only the tasks with this tag."`
-	Search string `json:"search,omitempty" mcp:"Keep only the tasks with every word in the title, the description, a tag or a comment."`
+	Search string `json:"search,omitempty" mcp:"Keep only the tasks with every word in the title, the description, a tag, a comment or a subtask."`
 }
 
 func (s service) list(a listArgs) (any, error) {

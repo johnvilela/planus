@@ -71,8 +71,11 @@ func TestAgents(t *testing.T) {
 	for _, agent := range Agents {
 		got = append(got, agent.Key+"="+agent.Name)
 	}
-	if want := "claude=Claude Code codex=Codex opencode=opencode"; strings.Join(got, " ") != want {
+	if want := "claude=Claude Code codex=Codex opencode=opencode gemini=Gemini CLI antigravity=Antigravity"; strings.Join(got, " ") != want {
 		t.Fatalf("Agents = %v, want %s", got, want)
+	}
+	if got, want := Usage(), "give an agent: claude, codex, opencode, gemini or antigravity"; got != want {
+		t.Fatalf("Usage = %q, want %q", got, want)
 	}
 }
 
@@ -113,6 +116,43 @@ func TestSetupClaude(t *testing.T) {
 	}
 }
 
+// Gemini CLI reads ~/.agents/skills. Antigravity runs as agy, and its
+// app, CLI and IDE share ~/.gemini/config.
+func TestSetupGeminiAndAntigravity(t *testing.T) {
+	for agent, want := range map[string][3]string{
+		"gemini":      {"gemini", "gemini mcp add --scope user planus /opt/planus mcp\n", filepath.Join(".agents", "skills")},
+		"antigravity": {"agy", "agy mcp add planus /opt/planus mcp\n", filepath.Join(".gemini", "config", "skills")},
+	} {
+		t.Run(agent, func(t *testing.T) {
+			home := fakeHome(t)
+			log := fakeProgram(t, want[0], "")
+			lines, err := Setup(agent, "/opt/planus", home, skillFiles)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := read(t, log); got != want[1] {
+				t.Fatalf("commands: %q, want %q", got, want[1])
+			}
+			if got := read(t, filepath.Join(home, want[2], "planus-today", "SKILL.md")); got != "today" {
+				t.Fatalf("skill = %q", got)
+			}
+			if text := strings.Join(lines, "\n"); !strings.Contains(text, filepath.Join(home, want[2])) {
+				t.Fatalf("lines %q do not name the skills folder", text)
+			}
+			put(t, filepath.Join(home, want[2], "planus-today", "SKILL.md"), "old")
+			if _, err := Refresh(home, skillFiles); err != nil {
+				t.Fatal(err)
+			}
+			if got := read(t, filepath.Join(home, want[2], "planus-today", "SKILL.md")); got != "today" {
+				t.Fatalf("skill after the refresh = %q", got)
+			}
+		})
+	}
+	fakeHome(t)
+	_, err := Setup("antigravity", "/opt/planus", t.TempDir(), skillFiles)
+	wantError(t, err, "the command 'agy' is not in your PATH: install Antigravity first")
+}
+
 func TestSetupCodexAndOpencode(t *testing.T) {
 	for agent, want := range map[string]string{
 		"codex":    "codex mcp add planus -- /opt/planus mcp\n",
@@ -140,7 +180,7 @@ func TestSetupCodexAndOpencode(t *testing.T) {
 
 func TestSetupUnknownAgent(t *testing.T) {
 	_, err := Setup("cursor", "/opt/planus", fakeHome(t), skillFiles)
-	wantError(t, err, "unknown agent 'cursor': use claude, codex or opencode")
+	wantError(t, err, "unknown agent 'cursor': use claude, codex, opencode, gemini or antigravity")
 }
 
 func TestSetupMissingProgram(t *testing.T) {

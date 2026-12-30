@@ -65,7 +65,7 @@ func initialize(std streams) error {
 // connect sets Planus up for an AI agent.
 func connect(std streams, words []string) error {
 	if len(words) == 0 {
-		return usageError("give an agent: claude, codex or opencode")
+		return usageError(setup.Usage())
 	}
 	binary, errBinary := os.Executable()
 	home, errHome := os.UserHomeDir()

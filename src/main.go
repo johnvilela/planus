@@ -38,7 +38,8 @@ Usage:
   planus search [text] [--tag T]
   planus delete <id> --yes
   planus init                          Create or migrate the database
-  planus setup <claude|codex|opencode> Connect an AI agent: MCP server and skills
+  planus setup <claude|codex|opencode|gemini|antigravity>
+                                       Connect an AI agent: MCP server and skills
   planus mcp                           Run the MCP server on stdin and stdout
   planus update [--check|--refresh]    Install the newest version
   planus version                       Show the version

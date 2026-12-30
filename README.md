@@ -22,7 +22,7 @@ Then do the first steps:
 planus version                     # the install worked
 planus add Call the bank --time 9:30
 planus                             # the dashboard of today
-planus setup claude                # optional: connect an AI agent (or codex, opencode)
+planus setup claude                # optional: connect an AI agent (or codex, opencode, gemini, antigravity)
 ```
 
 The script tells you when the folder is not in your `PATH`. For another system, build from source: see [Development](#development). To uninstall, delete `~/.local/bin/planus`. Your data is in `~/.planus`.
@@ -184,10 +184,10 @@ In a form, `tab` and `↑` `↓` change the field, `enter` goes to the next fiel
 ## AI agents
 
 ```sh
-planus setup claude    # or codex, or opencode
+planus setup claude    # or codex, opencode, gemini, antigravity
 ```
 
-`planus setup` needs the command of the agent in your `PATH`. It adds the MCP server `planus` (the command `planus mcp`, on stdin and stdout) to the agent with the agent's own `mcp add` command, and writes two skills to `~/.claude/skills` (Claude Code) or `~/.agents/skills` (Codex and opencode). The MCP server needs the database: when it does not exist yet, `planus setup` tells you to run `planus init`. Start a new session of the agent after it.
+`planus setup` needs the command of the agent in your `PATH`. It adds the MCP server `planus` (the command `planus mcp`, on stdin and stdout) to the agent with the agent's own `mcp add` command, and writes two skills to `~/.claude/skills` (Claude Code), `~/.agents/skills` (Codex, opencode and Gemini CLI) or `~/.gemini/config/skills` (Antigravity). For Antigravity the command is `agy`: it saves the server in `~/.gemini/config/mcp_config.json`, which the app, the CLI and the IDE of Antigravity share. Gemini CLI starts MCP servers only in a folder that you trust. The MCP server needs the database: when it does not exist yet, `planus setup` tells you to run `planus init`. Start a new session of the agent after it.
 
 - `planus-plan`: "plan my day", "what is overdue", "reschedule what I did not finish". It shows the tasks and moves them only after you approve.
 - `planus-review`: "review my week", "why did this slip", "what do I keep postponing". It reports only the reasons that were recorded.

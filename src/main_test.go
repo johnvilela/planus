@@ -118,7 +118,7 @@ func TestHelpAndVersion(t *testing.T) {
 	for _, args := range [][]string{{"help"}, {"-h"}, {"--help"}, {"add", "--help"}, {"update", "-h"}} {
 		r := planus(args...)
 		r.ok(t, help)
-		for _, word := range []string{"planus day|week|month", "add <title>", "show <id>", "edit <id>", "comment <id>", "done|cancel|reopen", "search", "delete <id> --yes", "init", "setup <claude|codex|opencode>", "mcp", "update [--check|--refresh]", "version", "PLANUS_DB", `--every "2 weeks"`, "--reason"} {
+		for _, word := range []string{"planus day|week|month", "add <title>", "show <id>", "edit <id>", "comment <id>", "done|cancel|reopen", "search", "delete <id> --yes", "init", "setup <claude|codex|opencode|gemini|antigravity>", "mcp", "update [--check|--refresh]", "version", "PLANUS_DB", `--every "2 weeks"`, "--reason"} {
 			if !strings.Contains(r.out, word) {
 				t.Errorf("help lacks %q", word)
 			}
@@ -456,7 +456,7 @@ func TestSetup(t *testing.T) {
 	program(t, "codex", "echo no network >&2\nexit 1")
 	planus("setup", "codex").fails(t, 1, "planus: setup: codex mcp add planus --: exit status 1: no network")
 	planus("setup", "opencode").fails(t, 1, "the command 'opencode' is not in your PATH")
-	planus("setup").fails(t, 2, "planus: setup: give an agent: claude, codex or opencode")
+	planus("setup").fails(t, 2, "planus: setup: give an agent: claude, codex, opencode, gemini or antigravity")
 	planus("setup", "claude", "codex").fails(t, 2, "unexpected argument: codex")
 	t.Setenv("HOME", "")
 	planus("setup", "claude").fails(t, 1, "$HOME is not defined")

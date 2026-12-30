@@ -16,6 +16,15 @@ curl -fsSL https://raw.githubusercontent.com/johnvilela/planus/master/install.sh
 | `PLANUS_INSTALL_DIR` | Folder of the binary | `~/.local/bin` |
 | `PLANUS_DB` | Database file | `~/.planus/planus.db` |
 
+Then do the first steps:
+
+```sh
+planus version                     # the install worked
+planus add Call the bank --time 9:30
+planus                             # the dashboard of today
+planus setup claude                # optional: connect an AI agent (or codex, opencode)
+```
+
 The script tells you when the folder is not in your `PATH`. For another system, build from source: see [Development](#development). To uninstall, delete `~/.local/bin/planus`. Your data is in `~/.planus`.
 
 ### Update
@@ -188,6 +197,13 @@ make dev     # bin/planus-dev: debug build, with its own database planus-dev.db 
 make prod    # bin/planus: the build of a release
 make cover   # all tests; fails when one statement has no test
 go vet ./...
+```
+
+To try a build without your real data, give it a database of its own:
+
+```sh
+PLANUS_DB=/tmp/planus-try.db ./bin/planus-dev init
+PLANUS_DB=/tmp/planus-try.db ./bin/planus-dev
 ```
 
 The rules are in `AGENTS.md`. All code is written with TDD: a failing test first, then the smallest code that makes it pass. Coverage is 100% of the statements, and `make cover` fails below that. A development build does not run `planus update`: get the new code and run `make dev` again.

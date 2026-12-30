@@ -63,6 +63,9 @@ type Task struct {
 	TagRows []Tag   `gorm:"constraint:OnDelete:CASCADE" json:"-"`
 	// Events is the timeline of the task, the oldest first.
 	Events []Event `gorm:"constraint:OnDelete:CASCADE"`
+	// Subtasks is the to-do list inside the task, in the order it was
+	// written.
+	Subtasks []Subtask `gorm:"constraint:OnDelete:CASCADE"`
 
 	// The store fills the fields below. Repeat is the rule in words, as
 	// Describe gives it. Moves counts the changes of the date. Overdue is
@@ -83,6 +86,36 @@ type Task struct {
 // series: closing it creates the next one, and deleting it ends the
 // repeat. It needs a task from Get or from a change.
 func (t Task) Current() bool { return t.Series != nil && t.Series.current().ID == t.ID }
+
+// Progress returns how many subtasks are done, and how many the task
+// has.
+func (t Task) Progress() (done, total int) {
+	for _, sub := range t.Subtasks {
+		if sub.Done {
+			done++
+		}
+	}
+	return done, len(t.Subtasks)
+}
+
+// fresh returns the subtasks for another occurrence of the task: the
+// same titles, not done.
+func (t Task) fresh() []Subtask {
+	var subs []Subtask
+	for _, sub := range t.Subtasks {
+		subs = append(subs, Subtask{Title: sub.Title})
+	}
+	return subs
+}
+
+// Subtask is one item of the to-do list inside a task: a title that is
+// done or not.
+type Subtask struct {
+	ID     uint   `gorm:"primaryKey"`
+	TaskID uint   `gorm:"index"`
+	Title  string `gorm:"size:100"`
+	Done   bool
+}
 
 // Tag is one tag of a task.
 type Tag struct {
@@ -130,4 +163,4 @@ type Event struct {
 func (e Event) Moved() bool { return e.OldDate != "" && e.OldDate != e.NewDate }
 
 // Models returns the models of the package, for the migration.
-func Models() []any { return []any{&Series{}, &Task{}, &Tag{}, &Event{}} }
+func Models() []any { return []any{&Series{}, &Task{}, &Tag{}, &Event{}, &Subtask{}} }

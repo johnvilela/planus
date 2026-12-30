@@ -70,7 +70,8 @@ type View struct {
 
 // with adds what fill needs to a query of tasks.
 func with(db *gorm.DB) *gorm.DB {
-	return db.Preload("TagRows").Preload("Series").Preload("Events", func(db *gorm.DB) *gorm.DB { return db.Order("id") })
+	byID := func(db *gorm.DB) *gorm.DB { return db.Order("id") }
+	return db.Preload("TagRows").Preload("Series").Preload("Events", byID).Preload("Subtasks", byID)
 }
 
 // fill sets the fields of a task that are not columns.
@@ -175,8 +176,22 @@ func (s *Store) event(old, t Task, text string) Event {
 	}
 }
 
-// insert creates a task with its tags, its first event and its new
-// series, all or nothing.
+// subtasks returns new subtasks with the titles.
+func subtasks(titles []string) ([]Subtask, error) {
+	var subs []Subtask
+	var errs []error
+	for _, title := range titles {
+		title = strings.TrimSpace(title)
+		if err := checkTexts(title, ""); err != nil {
+			errs = append(errs, fmt.Errorf("subtask: %w", err))
+		}
+		subs = append(subs, Subtask{Title: title})
+	}
+	return subs, errors.Join(errs...)
+}
+
+// insert creates a task with its tags, its subtasks, its first event
+// and its new series, all or nothing.
 func (s *Store) insert(db *gorm.DB, t *Task, text string) error {
 	for _, name := range NormalizeTags(t.Tags) {
 		t.TagRows = append(t.TagRows, Tag{Name: name})
@@ -186,7 +201,7 @@ func (s *Store) insert(db *gorm.DB, t *Task, text string) error {
 }
 
 // Add creates an open task from the title, description, date, time,
-// priority, tags and repeat rule of t. It reads the date, the time and
+// priority, tags, repeat rule and titles of the subtasks of t. It reads the date, the time and
 // the priority as the user writes them. No date is today, or with a
 // weekday rule the first such day from today on. A weekday rule counts
 // from that weekday on or before the date, and the task keeps its date.
@@ -200,12 +215,17 @@ func (s *Store) Add(t Task, text string) (Task, error) {
 			t.Date = pinned(day(t.Date).AddDate(0, 0, 6).Format(isoDate), name)
 		}
 	}
+	var titles []string
+	for _, sub := range t.Subtasks {
+		titles = append(titles, sub.Title)
+	}
+	subs, errSubs := subtasks(titles)
 	t = Task{
 		Title: strings.TrimSpace(t.Title), Description: strings.TrimSpace(t.Description),
-		Date: t.Date, Time: t.Time, Priority: t.Priority, Status: Open, Tags: t.Tags,
+		Date: t.Date, Time: t.Time, Priority: t.Priority, Status: Open, Tags: t.Tags, Subtasks: subs,
 	}
 	text = strings.TrimSpace(text)
-	if err := errors.Join(checkTexts(t.Title, t.Description), s.parse(&t, text), errRepeat); err != nil {
+	if err := errors.Join(checkTexts(t.Title, t.Description), s.parse(&t, text), errRepeat, errSubs); err != nil {
 		return Task{}, err
 	}
 	if every > 0 {
@@ -297,7 +317,7 @@ func (s *Store) Change(id uint, c Change) (Task, error) {
 		next = Task{
 			Title: t.Title, Description: t.Description, Tags: t.Tags,
 			Date: slot, Slot: slot, Time: t.Series.Time, Priority: t.Series.Priority,
-			Status: Open, SeriesID: t.SeriesID,
+			Status: Open, SeriesID: t.SeriesID, Subtasks: t.fresh(),
 		}
 		return s.insert(tx, &next, "")
 	})
@@ -406,6 +426,58 @@ func (s *Store) Reason(id uint, text string) (Task, error) {
 		return Task{}, fmt.Errorf("the last move of task %d already has a reason: add the text as a comment", id)
 	}
 	if err := s.db.Model(&move).Update("text", text).Error; err != nil {
+		return Task{}, err
+	}
+	return s.Get(id)
+}
+
+// Checklist is a change of the subtasks of a task. The numbers count
+// the subtasks from 1, in the list as it is before the change.
+type Checklist struct {
+	// Add has the titles of new subtasks, for the end of the list.
+	Add                  []string
+	Done, Undone, Remove []int
+}
+
+// Subtasks changes the to-do list inside a task, with all of c or with
+// none of it. The timeline does not record it.
+func (s *Store) Subtasks(id uint, c Checklist) (Task, error) {
+	added, errAdd := subtasks(c.Add)
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		t, err := s.one(tx, id)
+		if err != nil {
+			return err
+		}
+		if len(c.Add)+len(c.Done)+len(c.Undone)+len(c.Remove) == 0 {
+			return fmt.Errorf("%w: give a subtask to add, finish, open or remove", ErrNoChange)
+		}
+		errs := []error{errAdd}
+		each := func(numbers []int, do func(*Subtask)) {
+			for _, number := range numbers {
+				if number < 1 || number > len(t.Subtasks) {
+					errs = append(errs, fmt.Errorf("task %d has no subtask %d", id, number))
+					continue
+				}
+				do(&t.Subtasks[number-1])
+			}
+		}
+		var remove []uint
+		each(c.Done, func(sub *Subtask) { sub.Done = true })
+		each(c.Undone, func(sub *Subtask) { sub.Done = false })
+		each(c.Remove, func(sub *Subtask) { remove = append(remove, sub.ID) })
+		if err := errors.Join(errs...); err != nil {
+			return err
+		}
+		for _, sub := range added {
+			sub.TaskID = id
+			t.Subtasks = append(t.Subtasks, sub)
+		}
+		if err := tx.Save(&t.Subtasks).Error; err != nil {
+			return err
+		}
+		return tx.Where("id IN ?", remove).Delete(&Subtask{}).Error
+	})
+	if err != nil {
 		return Task{}, err
 	}
 	return s.Get(id)
@@ -548,6 +620,7 @@ func (s *Store) View(from, to string) (View, error) {
 				projected := t
 				projected.Date, projected.Slot, projected.Time, projected.Priority = slot, slot, t.Series.Time, t.Series.Priority
 				projected.Projected, projected.Overdue, projected.Events, projected.Moves = true, false, nil, 0
+				projected.Subtasks = t.fresh()
 				byDate[slot] = append(byDate[slot], projected)
 			}
 			index++
@@ -577,7 +650,8 @@ func matches(words []string, texts ...string) bool {
 }
 
 // Search returns the tasks of all statuses where every word of text is
-// in the title, the description, a tag or the text of an event, without
+// in the title, the description, a tag, the text of an event or the
+// title of a subtask, without
 // regard to case and accents. A tag keeps only the tasks that have it,
 // also without regard to accents.
 func (s *Store) Search(text, tag string) ([]Task, error) {
@@ -587,6 +661,9 @@ func (s *Store) Search(text, tag string) ([]Task, error) {
 		texts := append([]string{t.Title, t.Description}, t.Tags...)
 		for _, event := range t.Events {
 			texts = append(texts, event.Text)
+		}
+		for _, sub := range t.Subtasks {
+			texts = append(texts, sub.Title)
 		}
 		return !matches(words, texts...) || (len(tags) > 0 && !slices.ContainsFunc(t.Tags, func(name string) bool { return fold(name) == tags[0] }))
 	}), err

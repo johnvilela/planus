@@ -1075,17 +1075,18 @@ func TestClosedDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, call := range map[string]func() error{
-		"Add":     func() error { _, err := f.Add(Task{Title: "a", Date: today}, ""); return err },
-		"Get":     func() error { _, err := f.Get(id); return err },
-		"Change":  func() error { _, err := f.Change(id, Change{Text: "a"}); return err },
-		"Edit":    func() error { _, err := f.Edit(id, "a", "", nil); return err },
-		"Repeat":  func() error { _, err := f.Repeat(id, "day"); return err },
-		"Reason":  func() error { _, err := f.Reason(id, "a"); return err },
-		"Update":  func() error { _, err := f.Update(id, Update{Change: Change{Text: "a"}}); return err },
-		"Delete":  func() error { return f.Delete(id) },
-		"View":    func() error { _, err := f.View(today, today); return err },
-		"Search":  func() error { _, err := f.Search("a", ""); return err },
-		"History": func() error { _, err := f.History("", "", "", false); return err },
+		"Add":      func() error { _, err := f.Add(Task{Title: "a", Date: today}, ""); return err },
+		"Get":      func() error { _, err := f.Get(id); return err },
+		"Change":   func() error { _, err := f.Change(id, Change{Text: "a"}); return err },
+		"Edit":     func() error { _, err := f.Edit(id, "a", "", nil); return err },
+		"Repeat":   func() error { _, err := f.Repeat(id, "day"); return err },
+		"Reason":   func() error { _, err := f.Reason(id, "a"); return err },
+		"Subtasks": func() error { _, err := f.Subtasks(id, Checklist{Add: []string{"a"}}); return err },
+		"Update":   func() error { _, err := f.Update(id, Update{Change: Change{Text: "a"}}); return err },
+		"Delete":   func() error { return f.Delete(id) },
+		"View":     func() error { _, err := f.View(today, today); return err },
+		"Search":   func() error { _, err := f.Search("a", ""); return err },
+		"History":  func() error { _, err := f.History("", "", "", false); return err },
 	} {
 		if err := call(); err == nil || errors.Is(err, ErrNotFound) {
 			t.Errorf("%s on a closed database: error = %v, want a database error", name, err)
@@ -1389,4 +1390,115 @@ func TestEventsOrder(t *testing.T) {
 	if err != nil || len(found) != 1 || found[0].Events[2].Text != "two" {
 		t.Fatalf("Search = %+v, %v", found, err)
 	}
+}
+
+// list returns the subtasks of a task as "[x] title" texts.
+func list(task Task) []string {
+	var rows []string
+	for _, sub := range task.Subtasks {
+		mark := "[ ] "
+		if sub.Done {
+			mark = "[x] "
+		}
+		rows = append(rows, mark+sub.Title)
+	}
+	return rows
+}
+
+func TestSubtasks(t *testing.T) {
+	f := setup(t)
+	id := f.add(Task{Title: "Paint the room", Date: today}).ID
+	if done, total := f.get(id).Progress(); done != 0 || total != 0 {
+		t.Fatalf("Progress without subtasks = %d/%d, want 0/0", done, total)
+	}
+
+	got, err := f.Subtasks(id, Checklist{Add: []string{" Buy paint ", "Paint the wall", "Clean"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	equal(t, "added", list(got), []string{"[ ] Buy paint", "[ ] Paint the wall", "[ ] Clean"})
+
+	got, err = f.Subtasks(id, Checklist{Done: []int{1, 3}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	equal(t, "done", list(got), []string{"[x] Buy paint", "[ ] Paint the wall", "[x] Clean"})
+	if done, total := got.Progress(); done != 2 || total != 3 {
+		t.Fatalf("Progress = %d/%d, want 2/3", done, total)
+	}
+
+	// The numbers are the ones of the list before the call.
+	got, err = f.Subtasks(id, Checklist{Undone: []int{1}, Remove: []int{2}, Add: []string{"Open the window"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"[ ] Buy paint", "[x] Clean", "[ ] Open the window"}
+	equal(t, "all at once", list(got), want)
+	if events := len(got.Events); events != 1 {
+		t.Fatalf("the timeline has %d events, want 1: subtasks are not in it", events)
+	}
+
+	for name, c := range map[string]Checklist{
+		"nothing":        {},
+		"number 0":       {Done: []int{0}},
+		"number 4":       {Remove: []int{4}, Done: []int{1}},
+		"empty title":    {Add: []string{"Good", "  "}, Done: []int{1}},
+		"too long title": {Add: []string{strings.Repeat("a", MaxTitle+1)}},
+	} {
+		if _, err := f.Subtasks(id, c); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+	if _, err := f.Subtasks(id, Checklist{}); !errors.Is(err, ErrNoChange) {
+		t.Fatalf("nothing: error = %v, want ErrNoChange", err)
+	}
+	if _, err := f.Subtasks(id+1, Checklist{Add: []string{"a"}}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown task: error = %v, want ErrNotFound", err)
+	}
+	for _, operation := range []string{"INSERT", "DELETE"} {
+		repair := f.breakWrites(operation, "subtasks")
+		if _, err := f.Subtasks(id, Checklist{Done: []int{1}, Remove: []int{3}, Add: []string{"More"}}); err == nil {
+			t.Fatalf("no error when %s is broken", operation)
+		}
+		repair()
+	}
+	equal(t, "after the errors", list(f.get(id)), want)
+
+	// A search finds the title of a subtask.
+	found, err := f.Search("WINDOW", "")
+	if err != nil || names(found) != "Paint the room" {
+		t.Fatalf("Search = %q, %v; want the task", names(found), err)
+	}
+
+	if err := f.Delete(id); err != nil {
+		t.Fatal(err)
+	}
+	if count := f.count(&Subtask{}); count != 0 {
+		t.Fatalf("%d subtasks stay after the delete of the task", count)
+	}
+}
+
+func TestAddWithSubtasks(t *testing.T) {
+	f := setup(t)
+	got := f.add(Task{Title: "Trip", Date: today, Subtasks: []Subtask{{Title: " Passport ", Done: true}, {Title: "Tickets"}}})
+	equal(t, "added", list(got), []string{"[ ] Passport", "[ ] Tickets"})
+	if _, err := f.Add(Task{Title: "Trip", Date: today, Subtasks: []Subtask{{Title: ""}}}, ""); err == nil {
+		t.Fatal("a subtask without a title gave no error")
+	}
+}
+
+// The next occurrence and the later ones have the same subtasks, open.
+func TestSubtasksRepeat(t *testing.T) {
+	f := setup(t)
+	id := f.add(Task{Title: "Clean", Date: today, Repeat: "day", Subtasks: []Subtask{{Title: "Kitchen"}, {Title: "Bath"}}}).ID
+	if _, err := f.Subtasks(id, Checklist{Done: []int{1}}); err != nil {
+		t.Fatal(err)
+	}
+	tomorrow := day(today).AddDate(0, 0, 1).Format(isoDate)
+	projected := f.view(tomorrow, tomorrow).Days[0].Tasks[0]
+	equal(t, "projected", list(projected), []string{"[ ] Kitchen", "[ ] Bath"})
+
+	closed := f.change(id, Change{Status: ptr(Done)})
+	equal(t, "closed", list(closed), []string{"[x] Kitchen", "[ ] Bath"})
+	equal(t, "next", list(*closed.Next), []string{"[ ] Kitchen", "[ ] Bath"})
 }

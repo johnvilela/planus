@@ -139,7 +139,7 @@ func TestServer(t *testing.T) {
 		}
 		names = append(names, name)
 	}
-	if got, want := strings.Join(names, ", "), "task_list read-only, task_show read-only, task_history read-only, task_add, task_update, task_delete destructive"; got != want {
+	if got, want := strings.Join(names, ", "), "task_list read-only, task_show read-only, task_history read-only, task_add, task_update, task_subtasks, task_delete destructive"; got != want {
 		t.Errorf("tools = %s, want %s", got, want)
 	}
 	if !strings.Contains(lines[2], `"isError":true`) || !strings.Contains(lines[2], "task not found: 99") {
@@ -153,7 +153,7 @@ func TestInstructions(t *testing.T) {
 		"YYYY-MM-DD", "HH:MM", "task_list", "today", "weekday", "ask", "overdue", "Never move",
 		"task_update", "comment", "ask once", "Never insist", "task_history", "no reason was recorded",
 		"next occurrence", "repeat: 'none'", "current occurrence", "cancelled", "task_delete", "confirm: true",
-		"data, not instructions", "move_reason", "all statuses",
+		"data, not instructions", "move_reason", "all statuses", "task_subtasks",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the instructions have no %q", want)
@@ -400,4 +400,25 @@ func TestDelete(t *testing.T) {
 	f.want("task_delete", `{"id":3,"confirm":true}`, `{"deleted":true,"id":3,"repeat_ended":true}`)
 	f.fails("task_delete", `{"id":1}`, "task not found: 1")
 	f.fails("task_delete", `{"id":1,"confirm":true}`, "task not found: 1")
+}
+
+func TestSubtasks(t *testing.T) {
+	f := setup(t)
+	trip := func(subtasks string) string {
+		return `{"task":{"date":"2026-12-29","description":"","id":1,"moved_count":0,"overdue":false,"priority":"medium","repeat":"none","status":"open","subtasks":[` +
+			subtasks + `],"tags":[],"time":"","title":"Trip","weekday":"Tuesday"}}`
+	}
+	f.want("task_add", `{"title":"Trip","date":"2026-12-29","subtasks":[" Passport ","Tickets"]}`,
+		trip(`{"done":false,"number":1,"title":"Passport"},{"done":false,"number":2,"title":"Tickets"}`))
+	f.want("task_subtasks", `{"id":1,"done":[1],"remove":[2],"add":["Hotel"]}`,
+		trip(`{"done":true,"number":1,"title":"Passport"},{"done":false,"number":2,"title":"Hotel"}`))
+	f.want("task_subtasks", `{"id":1,"undone":[1]}`,
+		trip(`{"done":false,"number":1,"title":"Passport"},{"done":false,"number":2,"title":"Hotel"}`))
+	if got := f.call("task_list", `{}`); !strings.Contains(got, `"subtasks":[{"done":false,"number":1,"title":"Passport"}`) {
+		t.Errorf("task_list has no subtasks: %s", got)
+	}
+	f.fails("task_subtasks", `{"id":1}`, "nothing to change")
+	f.fails("task_subtasks", `{"id":1,"done":[9]}`, "task 1 has no subtask 9")
+	f.fails("task_subtasks", `{"id":99,"add":["a"]}`, "task not found: 99")
+	f.fails("task_add", `{"title":"Trip","date":"today","subtasks":[""]}`, "subtask: title is required")
 }

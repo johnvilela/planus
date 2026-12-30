@@ -16,6 +16,7 @@ type echoArguments struct {
 	Mode   *string  `json:"mode,omitempty" mcp:"Letter case" enum:"upper,lower"`
 	Loud   bool     `json:"loud,omitempty"`
 	Labels []string `json:"labels,omitempty"`
+	Counts []int    `json:"counts,omitempty"`
 }
 
 func testServer() *Server {
@@ -135,8 +136,9 @@ func TestToolsList(t *testing.T) {
 		"mode":   {"type": "string", "description": "Letter case", "enum": []any{"upper", "lower"}},
 		"loud":   {"type": "boolean"},
 		"labels": {"type": "array", "items": map[string]any{"type": "string"}},
+		"counts": {"type": "array", "items": map[string]any{"type": "integer"}},
 	}
-	if !reflect.DeepEqual(properties, map[string]any{"text": wants["text"], "times": wants["times"], "mode": wants["mode"], "loud": wants["loud"], "labels": wants["labels"]}) {
+	if !reflect.DeepEqual(properties, map[string]any{"text": wants["text"], "times": wants["times"], "mode": wants["mode"], "loud": wants["loud"], "labels": wants["labels"], "counts": wants["counts"]}) {
 		t.Errorf("properties = %v", properties)
 	}
 	annotations := echo["annotations"].(map[string]any)
@@ -179,15 +181,17 @@ func TestToolsCall(t *testing.T) {
 		t.Errorf("echo = %q, error %v", text, failed)
 	}
 	for arguments, want := range map[string]string{
-		`{"text":"fail"}`:           "text is not accepted",
-		`{"text":"panic"}`:          "internal error: broken",
-		`{"text":"channel"}`:        "internal error: encode result: json: unsupported type: chan int",
-		`{}`:                        `missing argument "text"`,
-		`{"text":"a","other":1}`:    `unknown argument "other"`,
-		`{"text":5}`:                `argument "text" must be a string`,
-		`{"text":"a","times":"x"}`:  `argument "times" must be an integer`,
-		`{"text":"a","mode":"mid"}`: `argument "mode" must be one of upper, lower`,
-		`[1]`:                       "arguments must be an object",
+		`{"text":"fail"}`:             "text is not accepted",
+		`{"text":"panic"}`:            "internal error: broken",
+		`{"text":"channel"}`:          "internal error: encode result: json: unsupported type: chan int",
+		`{}`:                          `missing argument "text"`,
+		`{"text":"a","other":1}`:      `unknown argument "other"`,
+		`{"text":5}`:                  `argument "text" must be a string`,
+		`{"text":"a","times":"x"}`:    `argument "times" must be an integer`,
+		`{"text":"a","counts":["x"]}`: `argument "counts" must be a list of integers`,
+		`{"text":"a","labels":[1]}`:   `argument "labels" must be a list of strings`,
+		`{"text":"a","mode":"mid"}`:   `argument "mode" must be one of upper, lower`,
+		`[1]`:                         "arguments must be an object",
 	} {
 		if text, failed := call(t, "echo", arguments); !failed || text != want {
 			t.Errorf("echo %s = %q, error %v; want error %q", arguments, text, failed, want)

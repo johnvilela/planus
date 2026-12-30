@@ -16,8 +16,9 @@ type argument struct {
 	index             int
 	required          bool
 	enum              []string
-	// kind is the JSON Schema type; label is that type in an error.
-	kind, label string
+	// kind is the JSON Schema type; label is that type in an error. items
+	// is the type of the items of an array.
+	kind, label, items string
 }
 
 // arguments reads the fields of an arguments struct. Each field needs a
@@ -44,7 +45,10 @@ func arguments(of reflect.Type) []argument {
 		case reflect.Int, reflect.Uint:
 			current.kind, current.label = "integer", "an integer"
 		case reflect.Slice:
-			current.kind, current.label = "array", "a list of strings"
+			current.kind, current.label, current.items = "array", "a list of strings", "string"
+			if field.Type.Elem().Kind() == reflect.Int {
+				current.label, current.items = "a list of integers", "integer"
+			}
 		default:
 			panic(fmt.Sprintf("mcp: argument %s has the unsupported type %s", name, field.Type))
 		}
@@ -66,7 +70,7 @@ func schema(list []argument) map[string]any {
 			property["enum"] = current.enum
 		}
 		if current.kind == "array" {
-			property["items"] = map[string]any{"type": "string"}
+			property["items"] = map[string]any{"type": current.items}
 		}
 		properties[current.name] = property
 		if current.required {

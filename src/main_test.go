@@ -374,13 +374,20 @@ func TestDelete(t *testing.T) {
 }
 
 // A database without tables makes every read and write of the store fail.
+// The store fails on a task that cannot be read and on a table that
+// takes no row.
 func TestStoreFailures(t *testing.T) {
-	home(t)
-	if _, err := storage.Init(os.Getenv("PLANUS_DB")); err != nil {
+	database(t)
+	planus("add", "x", "--every", "day").ok(t, "Task 1 created: Tue 29/12/2026, medium, every day\n")
+	db, err := storage.Open(os.Getenv("PLANUS_DB"))
+	if err != nil {
 		t.Fatal(err)
 	}
-	for _, args := range [][]string{{}, {"month"}, {"search", "x"}, {"add", "x"}, {"1"}, {"edit", "1", "--title", "x"}, {"done", "1"}, {"delete", "1", "--yes"}} {
-		planus(args...).fails(t, 1, "no such table")
+	if err := db.Exec("UPDATE series SET every = 'often'; CREATE TRIGGER broken BEFORE INSERT ON tasks BEGIN SELECT RAISE(ABORT, 'broken'); END").Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{}, {"month"}, {"search", "x"}, {"add", "x"}, {"1"}, {"sub", "1", "x"}, {"edit", "1", "--title", "x"}, {"done", "1"}, {"delete", "1", "--yes"}} {
+		planus(args...).fails(t, 1, "planus: ")
 	}
 }
 
@@ -542,6 +549,7 @@ func old(t *testing.T) (path, backup string) {
 
 func TestRefreshMigrates(t *testing.T) {
 	path, backup := old(t)
+	planus("day").fails(t, 1, "planus: day: the database "+path+" is from an older version. Run 'planus init' to update it\n")
 	before, _ := os.ReadFile(path)
 	planus("update", "--refresh").ok(t, "✓ Database updated: "+path+"\nCopy of the database: "+backup+"\nDelete it when the new version works for you.\n"+
 		"No agent has the Planus skills: run 'planus setup <agent>' to install them.\n"+restart)
@@ -561,7 +569,7 @@ func TestRefreshFailures(t *testing.T) {
 	if r.code != 1 || !strings.Contains(r.err, "planus: update: copy the database: ") || !strings.HasSuffix(r.out, restart) {
 		t.Fatalf("code %d, stdout %q, stderr %q", r.code, r.out, r.err)
 	}
-	planus("day").fails(t, 1, "no such table")
+	planus("day").fails(t, 1, "is from an older version")
 
 	// The migration fails on a database that is read-only.
 	path, backup = old(t)
@@ -602,4 +610,41 @@ func TestRefreshFailures(t *testing.T) {
 	if r = planus("update", "--refresh"); r.code != 1 || !strings.Contains(r.err, "find home directory") {
 		t.Fatalf("code %d, stderr %q", r.code, r.err)
 	}
+}
+
+func TestSub(t *testing.T) {
+	store := database(t)
+	planus("add", "Paint", "the", "room").ok(t, "Task 1 created: Tue 29/12/2026, medium\n")
+	planus("sub", "1").ok(t, "#1 Paint the room\nNo subtasks.\n")
+	shown := func() string { return "#1 Paint the room\n" + page(ui.Subtasks(get(t, store, 1))) }
+	titles := func() string {
+		var titles []string
+		for _, sub := range get(t, store, 1).Subtasks {
+			titles = append(titles, map[bool]string{true: "x ", false: "- "}[sub.Done]+sub.Title)
+		}
+		return strings.Join(titles, ", ")
+	}
+	planus("sub", "1", "Buy", "paint").ok(t, shown())
+	planus("sub", "1", "Clean").ok(t, shown())
+	planus("sub", "1", "Paint the wall", "--done", "1,2").ok(t, shown())
+	if got := titles(); got != "x Buy paint, x Clean, - Paint the wall" {
+		t.Fatalf("subtasks = %s", got)
+	}
+	planus("sub", "1", "--undo", "1", "--remove", "2 3").ok(t, shown())
+	if got := titles(); got != "- Buy paint" {
+		t.Fatalf("subtasks = %s", got)
+	}
+	planus("sub", "1").ok(t, shown())
+	if out := planus("1").out; !strings.Contains(out, "Subtasks") || !strings.Contains(out, "Buy paint") {
+		t.Fatalf("the task shows no subtasks: %q", out)
+	}
+	if out := planus("help").out; !strings.Contains(out, "planus sub <id>") {
+		t.Fatal("the help has no sub command")
+	}
+
+	planus("sub").fails(t, 2, "give a task id")
+	planus("sub", "1", "--done", "x").fails(t, 2, "--done needs subtask numbers: x")
+	planus("sub", "1", "--done", "9").fails(t, 1, "task 1 has no subtask 9")
+	planus("sub", "1", "--done", "").fails(t, 1, "nothing to change")
+	planus("sub", "9", "a").fails(t, 1, "task not found: 9")
 }

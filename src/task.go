@@ -64,8 +64,33 @@ func value(flags map[string]string, name string) *string {
 	return nil
 }
 
-// change runs the commands on one task: show, delete, edit, comment,
-// done, cancel and reopen.
+// sub changes the subtasks of a task, when a title or a flag is given,
+// and shows them.
+func sub(std streams, store *task.Store, t task.Task, title string, flags map[string]string) error {
+	if title != "" || len(flags) > 0 {
+		var c task.Checklist
+		if title != "" {
+			c.Add = []string{title}
+		}
+		for name, numbers := range map[string]*[]int{"done": &c.Done, "undo": &c.Undone, "remove": &c.Remove} {
+			for _, word := range strings.FieldsFunc(flags[name], func(r rune) bool { return r == ',' || r == ' ' }) {
+				number, err := strconv.Atoi(word)
+				if err != nil {
+					return usageError("--" + name + " needs subtask numbers: " + word)
+				}
+				*numbers = append(*numbers, number)
+			}
+		}
+		var err error
+		if t, err = store.Subtasks(t.ID, c); err != nil {
+			return err
+		}
+	}
+	return write(std, fmt.Sprintf("#%d %s\n%s", t.ID, t.Title, cmp.Or(ui.Subtasks(t), "No subtasks.")))
+}
+
+// change runs the commands on one task: show, sub, delete, edit,
+// comment, done, cancel and reopen.
 func change(std streams, store *task.Store, name string, words []string, flags map[string]string) error {
 	if len(words) == 0 {
 		return usageError("give a task id")
@@ -83,6 +108,8 @@ func change(std streams, store *task.Store, name string, words []string, flags m
 	switch {
 	case name == "show":
 		return write(std, ui.Task(old))
+	case name == "sub":
+		return sub(std, store, old, text, flags)
 	case name == "delete" && flags["yes"] != "true":
 		return usageError("add --yes to delete the task and its timeline")
 	case name == "delete":

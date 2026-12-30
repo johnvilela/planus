@@ -33,6 +33,8 @@ Usage:
   planus edit <id> [--title T] [--desc T] [--tags "a b"] [--date D] [--time T] [--priority P] [--every R]
   planus comment <id> <text> [--date D] [--time T] [--priority P] [--reason]
   planus done|cancel|reopen <id> [text]
+  planus sub <id> [title] [--done N] [--undo N] [--remove N]
+                                       The subtasks of a task: add one, finish, open or remove
   planus search [text] [--tag T]
   planus delete <id> --yes
   planus init                          Create or migrate the database
@@ -55,6 +57,9 @@ divided by spaces or commas. Write -- before a text with a word that starts with
 'planus comment 12 -- -5 units arrived'. A comment with --date or --priority
 moves the task and records the reason. 'planus comment 12 <text> --reason'
 gives the reason of the last move afterwards. '--tags ""' removes the tags.
+A subtask is one line of a to-do list inside a task: 'planus sub 12 Buy paint'
+adds one and 'planus sub 12' shows them with the progress of the task. N is
+the number of a subtask, or several: --done "1 3".
 The repeat changes only on the open, current occurrence of a repeating task.
 In a terminal, 'planus add', 'planus edit <id>' and 'planus comment <id>'
 without more open a form.
@@ -134,6 +139,7 @@ var commands = map[string]struct {
 	"edit":    {1, []string{"title", "desc", "tags", "date", "time", "priority", "every"}},
 	"comment": {-1, []string{"date", "time", "priority", "reason"}},
 	"done":    {words: -1}, "cancel": {words: -1}, "reopen": {words: -1},
+	"sub":    {-1, []string{"done", "undo", "remove"}},
 	"search": {-1, []string{"tag"}},
 	"delete": {1, []string{"yes"}},
 }

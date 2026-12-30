@@ -26,7 +26,7 @@ func databasePath() (string, error) {
 }
 
 // open opens the database for a command. Only 'planus init' creates and
-// migrates it.
+// migrates it: a database that lacks a table of this version is an error.
 func open(std streams) (*task.Store, error) {
 	path, err := databasePath()
 	if err != nil {
@@ -35,6 +35,13 @@ func open(std streams) (*task.Store, error) {
 	db, err := storage.Open(path)
 	if errors.Is(err, storage.ErrNotInitialized) {
 		return nil, fmt.Errorf("%w. Run 'planus init' to create it", err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	pending, err := storage.Pending(db, task.Models()...)
+	if err == nil && len(pending) > 0 {
+		err = fmt.Errorf("the database %s is from an older version. Run 'planus init' to update it", path)
 	}
 	return task.New(db, std.now), err
 }

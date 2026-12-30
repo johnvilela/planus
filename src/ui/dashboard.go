@@ -19,6 +19,7 @@ const (
 	onForm
 	onConfirm
 	onSearch
+	onSubtask
 )
 
 var (
@@ -28,10 +29,11 @@ var (
 	// The most needed keys are first: a small window cuts the last ones.
 	helps = []string{
 		"q quit · ↑/↓ move · enter open · a add · e edit · c comment/move · d done · x cancel · r reopen · D delete · / search · tab/1/2/3 view · ←/→ period · t today · esc leave search",
-		"esc back · q quit · ↑/↓ scroll",
+		"esc back · q quit · ↑/↓ scroll · s add subtask · tab next subtask · space check · X remove subtask",
 		"esc cancel · ctrl+s save · ctrl+u clear field · tab/↑/↓ field · enter next, save on the last",
 		"y delete · any other key keeps it",
 		"enter search · esc cancel",
+		"enter add · esc done",
 	}
 )
 
@@ -47,11 +49,17 @@ type model struct {
 	cursor            int
 	width, height     int
 	screen            int
-	details           []string
-	top               int
-	form              form
+	// detail is the task of the details, banner a line over it and sub
+	// the subtask under the cursor.
+	detail  task.Task
+	banner  string
+	sub     int
+	details []string
+	top     int
+	form    form
 	// alone is a form opened without the dashboard: leaving it quits.
-	alone  bool
+	alone bool
+	// search is the input of the search and of a new subtask.
 	search textinput.Model
 	// ask is the question before a delete.
 	ask    string
@@ -61,7 +69,6 @@ type model struct {
 
 func newModel(store *task.Store, open string, id uint) (model, error) {
 	m := model{store: store, unit: task.Day, date: store.Today(), width: 80, height: 24, alone: open != "", search: textinput.New()}
-	m.search.Prompt = "/ "
 	err := m.load()
 	if err == nil && m.alone {
 		err = m.open(open, id)
@@ -114,6 +121,31 @@ func (m *model) open(kind string, id uint) error {
 	return err
 }
 
+// show draws the task of the details again.
+func (m *model) show() {
+	m.details = details(m.detail, m.sub)
+	if m.banner != "" {
+		m.details = append([]string{m.banner, ""}, m.details...)
+	}
+}
+
+// checklist changes the subtasks of the task of the details.
+func (m *model) checklist(c task.Checklist, done string) {
+	t, err := m.store.Subtasks(m.detail.ID, c)
+	m.note(err, done)
+	if err == nil {
+		m.detail, m.sub = t, max(0, min(m.sub, len(t.Subtasks)-1))
+		m.show()
+	}
+}
+
+// input opens the line that takes a text.
+func (m model) input(screen int, prompt string) (tea.Model, tea.Cmd) {
+	m.screen, m.search.Prompt = screen, prompt
+	m.search.SetValue("")
+	return m, m.search.Focus()
+}
+
 // help is the keys of the screen, in the lines that the window gives.
 // A line breaks between two keys, not inside one.
 func (m model) help() string {
@@ -156,6 +188,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.updateForm(msg)
 	case onSearch:
 		return m.updateSearch(msg, key)
+	case onSubtask:
+		return m.updateSubtask(msg, key)
 	}
 	if !isKey {
 		return m, nil
@@ -221,12 +255,53 @@ func (m model) updateSearch(msg tea.Msg, key string) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// updateSubtask takes the title of a new subtask. Each enter adds one,
+// and an empty title ends.
+func (m model) updateSubtask(msg tea.Msg, key string) (tea.Model, tea.Cmd) {
+	title := strings.TrimSpace(m.search.Value())
+	switch {
+	case key == "esc" || (key == "enter" && title == ""):
+		m.screen = onDetails
+	case key == "enter":
+		m.checklist(task.Checklist{Add: []string{title}}, title+": added")
+		m.search.SetValue("")
+		if m.failed {
+			m.screen = onDetails
+		}
+	default:
+		var cmd tea.Cmd
+		m.search, cmd = m.search.Update(msg)
+		return m, cmd
+	}
+	return m, nil
+}
+
 func (m model) updateDetails(key string) (tea.Model, tea.Cmd) {
+	subs := m.detail.Subtasks
 	switch key {
 	case "q":
 		return m, tea.Quit
 	case "esc":
 		m.screen = onList
+		m.reload()
+	case "s":
+		return m.input(onSubtask, "+ ")
+	case "tab":
+		m.sub = (m.sub + 1) % max(1, len(subs))
+		m.show()
+	case "space", "X":
+		if len(subs) == 0 {
+			break
+		}
+		sub, number := subs[m.sub], []int{m.sub + 1}
+		switch {
+		case key == "X":
+			m.checklist(task.Checklist{Remove: number}, sub.Title+": removed")
+		case sub.Done:
+			m.checklist(task.Checklist{Undone: number}, sub.Title+": open")
+		default:
+			m.checklist(task.Checklist{Done: number}, sub.Title+": done")
+		}
 	case "up", "k":
 		m.top--
 	case "down", "j":
@@ -283,9 +358,7 @@ func (m model) updateList(key string) (tea.Model, tea.Cmd) {
 	case "a":
 		m.note(m.open("add", 0), "")
 	case "/":
-		m.screen = onSearch
-		m.search.SetValue("")
-		return m, m.search.Focus()
+		return m.input(onSearch, "/ ")
 	}
 	if len(m.rows) == 0 || !slices.Contains([]string{"enter", "e", "c", "d", "x", "r", "D"}, key) {
 		return m, nil
@@ -301,10 +374,11 @@ func (m model) updateList(key string) (tea.Model, tea.Cmd) {
 	later := fmt.Sprintf("task %d, due %s", t.ID, showDate(full.Date))
 	switch key {
 	case "enter":
-		m.details, m.top, m.screen = strings.Split(Task(full), "\n"), 0, onDetails
+		m.detail, m.banner, m.sub, m.top, m.screen = full, "", 0, 0, onDetails
 		if t.Projected {
-			m.details = append([]string{styleOverdue.Render("Later repeat: this is " + later), ""}, m.details...)
+			m.banner = styleOverdue.Render("Later repeat: this is " + later)
 		}
+		m.show()
 		return m, nil
 	case "e", "c":
 		m.note(m.open(map[string]string{"e": "edit", "c": "comment"}[key], t.ID), "")
@@ -348,7 +422,7 @@ func (m model) View() tea.View {
 	}
 	body, at := page(m.heading, m.secs, m.empty, m.cursor, m.width)
 	switch m.screen {
-	case onDetails:
+	case onDetails, onSubtask:
 		body, at = m.details, m.top+m.room()-1
 	case onForm:
 		body, at = m.form.view(m.width)
@@ -361,7 +435,7 @@ func (m model) View() tea.View {
 
 	status := m.status
 	switch {
-	case m.screen == onSearch:
+	case m.screen == onSearch || m.screen == onSubtask:
 		status = m.search.View()
 	case m.screen == onConfirm:
 		status = styleOverdue.Render(m.ask + " y/n")

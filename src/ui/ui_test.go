@@ -133,3 +133,31 @@ func TestListShowsTheDates(t *testing.T) {
 		t.Errorf("the list is not one line for each task:\n%s", out)
 	}
 }
+
+func TestProgressOfTheSubtasks(t *testing.T) {
+	f := setup(t)
+	f.sample()
+	if got := Subtasks(f.get(2)); got != "" {
+		t.Errorf("Subtasks of a task without them = %q", got)
+	}
+	has(t, ansi.Strip(Task(f.get(2))), nil, []string{"Subtasks"})
+	got, err := f.Store.Subtasks(2, task.Checklist{Add: []string{"Outline", "Draft", "Numbers", "Review", "Send"}, Done: nil})
+	if err == nil {
+		got, err = f.Store.Subtasks(2, task.Checklist{Done: []int{1, 3}})
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	has(t, ansi.Strip(View(f.view(task.Day, "2026-12-29"), task.Day)), []string{"  2 [ ] 09:30 medium Write report ██░░░ 2/5 #work\n", "medium Old idea\n"}, nil)
+	section := "Subtasks ████████░░░░░░░░░░░░ 2/5\n   1 [x] Outline\n   2 [ ] Draft\n   3 [x] Numbers\n   4 [ ] Review\n   5 [ ] Send"
+	if out := ansi.Strip(Subtasks(got)); out != section {
+		t.Errorf("Subtasks:\n%s\nwant\n%s", out, section)
+	}
+	has(t, ansi.Strip(Task(got)), []string{"Description  The yearly one\n\n" + section + "\n\nTimeline"}, []string{"❯"})
+
+	got, err = f.Store.Subtasks(2, task.Checklist{Done: []int{2, 4, 5}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	has(t, ansi.Strip(Subtasks(got)), []string{"Subtasks ████████████████████ 5/5\n"}, []string{"░"})
+}

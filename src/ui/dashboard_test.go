@@ -479,3 +479,47 @@ func TestRun(t *testing.T) {
 		t.Errorf("edit of an unknown task: %v", err)
 	}
 }
+
+func TestDashboardChangesTheSubtasks(t *testing.T) {
+	f, m := start(t)
+	space := tea.KeyPressMsg{Code: tea.KeySpace, Text: " "}
+	m = press(t, m, keyDown, keyEnter)
+	has(t, screen(m), []string{"s add subtask", "space check"}, []string{"Subtasks"})
+	// Without subtasks, their keys do nothing.
+	m = press(t, m, space, keyTab, keys("X")[0])
+	has(t, screen(m), []string{"#2 Write report"}, []string{"✗", "✓"})
+
+	// Each enter adds a subtask; an empty one ends.
+	m = press(t, m, keys("sOutline")...)
+	has(t, screen(m), []string{"+ Outline", "enter add", "#2 Write report"}, nil)
+	m = press(t, m, keyEnter)
+	m = press(t, m, append(keys("Draft"), keyEnter, keyEnter)...)
+	has(t, screen(m), []string{"Subtasks ░░░░░░░░░░░░░░░░░░░░ 0/2", "❯  1 [ ] Outline", "   2 [ ] Draft", "esc back"}, []string{"+ ", "enter add"})
+
+	m = press(t, m, space)
+	has(t, screen(m), []string{"██████████░░░░░░░░░░ 1/2", "❯  1 [x] Outline", "✓ Outline: done"}, nil)
+	m = press(t, m, keyTab)
+	has(t, screen(m), []string{"   1 [x] Outline", "❯  2 [ ] Draft"}, nil)
+	m = press(t, m, keyTab, space)
+	has(t, screen(m), []string{"❯  1 [ ] Outline", "✓ Outline: open"}, nil)
+	if done, total := f.get(2).Progress(); done != 0 || total != 2 {
+		t.Errorf("progress in the store = %d/%d, want 0/2", done, total)
+	}
+
+	// The cursor stays on the list after the last subtask goes.
+	m = press(t, m, keyTab, keys("X")[0])
+	has(t, screen(m), []string{"❯  1 [ ] Outline", "✓ Draft: removed"}, []string{"Draft\n"})
+
+	// esc leaves the input without a subtask.
+	m = press(t, m, append(keys("sNothing"), keyEscape)...)
+	has(t, screen(m), []string{"0/1", "esc back"}, []string{"Nothing"})
+
+	// The list shows the progress.
+	list := press(t, m, keyEscape)
+	has(t, screen(list), []string{"Write report ░░░░░ 0/1 #work", "a add"}, []string{"Timeline"})
+
+	f.broken()
+	has(t, screen(press(t, m, space)), []string{"✗ sql: database is closed", "❯  1 [ ] Outline"}, nil)
+	has(t, screen(press(t, m, append(keys("sMore"), keyEnter)...)), []string{"✗ sql: database is closed", "esc back"}, []string{"enter add"})
+	has(t, screen(press(t, m, keyEscape)), []string{"✗ sql: database is closed", "Pay rent"}, nil)
+}

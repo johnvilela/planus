@@ -64,8 +64,47 @@ func sections(v task.View, unit string) []section {
 	return secs
 }
 
-// line draws one task: id, mark, date, time, priority, title, tags and
-// repeat rule. A width above 0 cuts a title that is too long for it.
+// progress draws the bar of the subtasks of a task and their count,
+// after a space. A task without subtasks has none.
+func progress(t task.Task, width int) string {
+	done, total := t.Progress()
+	if total == 0 {
+		return ""
+	}
+	filled, style := done*width/total, styleAccent
+	if done == total {
+		style = styleDone
+	}
+	return " " + style.Render(strings.Repeat("█", filled)) + styleDim.Render(strings.Repeat("░", width-filled)) + fmt.Sprintf(" %d/%d", done, total)
+}
+
+// subtasks draws the to-do list inside a task under its progress bar,
+// with a mark on the subtask under the cursor. No subtask is under the
+// cursor -1.
+func subtasks(t task.Task, cursor int) []string {
+	if len(t.Subtasks) == 0 {
+		return nil
+	}
+	lines := []string{styleBold.Render("Subtasks") + progress(t, 20)}
+	for i, sub := range t.Subtasks {
+		prefix, mark, style := "  ", "[ ]", lipgloss.NewStyle()
+		if i == cursor {
+			prefix = styleAccent.Render("❯ ")
+		}
+		if sub.Done {
+			mark, style = styleDone.Render("[x]"), styleDim
+		}
+		lines = append(lines, fmt.Sprintf("%s%2d %s %s", prefix, i+1, mark, style.Render(sub.Title)))
+	}
+	return lines
+}
+
+// Subtasks draws the to-do list inside a task under its progress bar.
+// A task without subtasks gives no text.
+func Subtasks(t task.Task) string { return strings.Join(subtasks(t, -1), "\n") }
+
+// line draws one task: id, mark, date, time, priority, title, progress
+// of the subtasks, tags and repeat rule. A width above 0 cuts a title that is too long for it.
 func line(t task.Task, dated bool, width int) string {
 	mark, style, plain := "[ ]", styleBold, lipgloss.NewStyle()
 	switch {
@@ -83,7 +122,7 @@ func line(t task.Task, dated bool, width int) string {
 		parts = append(parts, showDate(t.Date))
 	}
 	head := strings.Join(append(parts, fmt.Sprintf("%-5s", t.Time), stylePriority[t.Priority].Render(fmt.Sprintf("%-6s", t.Priority))), " ") + " "
-	tail := ""
+	tail := progress(t, 5)
 	for _, tag := range t.Tags {
 		tail += " " + styleAccent.Render("#"+tag)
 	}
@@ -137,8 +176,12 @@ func List(tasks []task.Task) string {
 	return strings.TrimPrefix(strings.Join(lines[1:], "\n"), "\n")
 }
 
-// Task draws one task with its timeline.
-func Task(t task.Task) string {
+// Task draws one task with its subtasks and its timeline.
+func Task(t task.Task) string { return strings.Join(details(t, -1), "\n") }
+
+// details returns the lines of a task, with a mark on the subtask under
+// the cursor.
+func details(t task.Task, cursor int) []string {
 	status := t.Status
 	if t.Overdue {
 		status += ", overdue"
@@ -155,6 +198,9 @@ func Task(t task.Task) string {
 		if row[1] != "" {
 			lines = append(lines, styleDim.Render(fmt.Sprintf("%-13s", row[0]))+row[1])
 		}
+	}
+	if subs := subtasks(t, cursor); subs != nil {
+		lines = append(append(lines, ""), subs...)
 	}
 	lines = append(lines, "", styleBold.Render("Timeline"))
 	for _, e := range t.Events {
@@ -176,7 +222,7 @@ func Task(t task.Task) string {
 			}
 		}
 	}
-	return strings.Join(lines, "\n")
+	return lines
 }
 
 // Run opens the dashboard and returns when the user leaves it. open is
